@@ -1,0 +1,514 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Core Primitives ────────────────────────────────────────────────────────
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'mirziyo671@gmail.com';
+    }
+
+    function isAdminRole(roleCode) {
+      return roleCode in [
+        'super_admin',
+        'chair',
+        'vice_chair',
+        'vice_chair_internal',
+        'vice_chair_external',
+        'central_admin',
+        'direction_coordinator',
+        'region_coordinator',
+        'district_coordinator',
+        'institution_coordinator',
+        'moderator'
+      ];
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        isAdminRole(get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.roleCode)
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/userRoles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/userRoles/$(request.auth.uid)).data.roleCode in ['super_admin', 'chair', 'central_admin']
+      );
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
+    }
+
+    // ─── Entity Validation Blueprints (called on create AND update) ─────────────
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'preferredLang', 'firstName', 'lastName',
+        'isMinor', 'dataConsent', 'membershipTier', 'pointsTotal',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'preferredLang', 'firstName', 'lastName', 'middleName',
+        'birthDate', 'isMinor', 'phone', 'countryCode', 'region', 'district',
+        'institution', 'educationStage', 'specialty', 'interests', 'languages', 'joinGoal',
+        'dataConsent', 'guardianConsent', 'guardianName', 'avatarUrl',
+        'membershipTier', 'membershipTiers', 'icanId', 'pointsTotal', 'createdAt', 'updatedAt'
+      ])
+      && data.uid is string && isValidId(data.uid)
+      && data.email is string && data.email.size() <= 200
+      && data.preferredLang in ['uz', 'en', 'ru']
+      && data.firstName is string && data.firstName.size() <= 80
+      && data.lastName is string && data.lastName.size() <= 80
+      && isOptString(data, 'middleName', 80)
+      && isOptString(data, 'birthDate', 16)
+      && data.isMinor is bool
+      && isOptString(data, 'phone', 32)
+      && isOptString(data, 'countryCode', 4)
+      && isOptString(data, 'region', 100)
+      && isOptString(data, 'district', 100)
+      && isOptString(data, 'institution', 160)
+      && isOptString(data, 'educationStage', 80)
+      && isOptString(data, 'specialty', 120)
+      && (!('interests' in data) || isStringList(data.interests, 15))
+      && (!('languages' in data) || isStringList(data.languages, 10))
+      && isOptString(data, 'joinGoal', 1000)
+      && data.dataConsent is bool
+      && (!('guardianConsent' in data) || data.guardianConsent is bool)
+      && isOptString(data, 'guardianName', 120)
+      && isOptString(data, 'avatarUrl', 400)
+      && data.membershipTier is string && data.membershipTier.size() <= 64
+      && (!('membershipTiers' in data) || isStringList(data.membershipTiers, 10))
+      && isOptString(data, 'icanId', 32)
+      && data.pointsTotal is number && data.pointsTotal >= 0 && data.pointsTotal <= 1000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserRole(data) {
+      return data.keys().hasAll(['uid', 'roleCode', 'scopeType', 'scopeValue', 'grantedBy', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'email', 'displayName', 'roleCode', 'scopeType', 'scopeValue', 'grantedBy', 'updatedAt'])
+      && data.uid is string && isValidId(data.uid)
+      && isOptString(data, 'email', 200)
+      && isOptString(data, 'displayName', 120)
+      && data.roleCode in [
+        'super_admin', 'chair', 'vice_chair', 'vice_chair_internal', 'vice_chair_external', 'central_admin',
+        'direction_coordinator', 'region_coordinator', 'district_coordinator',
+        'institution_coordinator', 'moderator', 'official_member',
+        'volunteer', 'youth_leader', 'expert', 'partner', 'participant'
+      ]
+      && data.scopeType in ['global', 'direction', 'region', 'district', 'institution']
+      && data.scopeValue is string && data.scopeValue.size() <= 120
+      && data.grantedBy is string && data.grantedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidApplication(data) {
+      return data.keys().hasAll([
+        'applicantUid', 'fullName', 'email', 'phone', 'birthDate',
+        'isMinor', 'countryCode', 'region', 'district', 'institution',
+        'requestedTier', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'applicantUid', 'fullName', 'email', 'phone', 'birthDate',
+        'isMinor', 'guardianConsent', 'guardianName', 'countryCode',
+        'region', 'district', 'institution', 'educationStage', 'specialty',
+        'interests', 'languages', 'joinGoal', 'requestedTier',
+        'status', 'approvedTier', 'assignedIcanId', 'reviewerUid',
+        'reviewNote', 'createdAt', 'updatedAt'
+      ])
+      && data.applicantUid is string && isValidId(data.applicantUid)
+      && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160
+      && data.email is string && data.email.size() <= 200
+      && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 32
+      && data.birthDate is string && data.birthDate.size() >= 4 && data.birthDate.size() <= 16
+      && data.isMinor is bool
+      && (!('guardianConsent' in data) || data.guardianConsent is bool)
+      && isOptString(data, 'guardianName', 120)
+      && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4
+      && data.region is string && data.region.size() >= 2 && data.region.size() <= 100
+      && data.district is string && data.district.size() >= 2 && data.district.size() <= 100
+      && data.institution is string && data.institution.size() >= 2 && data.institution.size() <= 160
+      && isOptString(data, 'educationStage', 80)
+      && isOptString(data, 'specialty', 120)
+      && (!('interests' in data) || isStringList(data.interests, 15))
+      && (!('languages' in data) || isStringList(data.languages, 10))
+      && isOptString(data, 'joinGoal', 1000)
+      && data.requestedTier is string && data.requestedTier.size() <= 64
+      && data.status in ['pending', 'approved', 'rejected', 'revision']
+      && isOptString(data, 'approvedTier', 64)
+      && isOptString(data, 'assignedIcanId', 32)
+      && isOptString(data, 'reviewerUid', 128)
+      && isOptString(data, 'reviewNote', 500)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidIdCard(data) {
+      return data.keys().hasAll([
+        'icanId', 'ownerUid', 'displayName', 'statusTier', 'countryCode',
+        'region', 'cardStatus', 'isMinor', 'issuedAt', 'expiresAt', 'qrToken'
+      ])
+      && data.keys().hasOnly([
+        'icanId', 'ownerUid', 'displayName', 'statusTier', 'extraTiers', 'countryCode',
+        'region', 'cardStatus', 'isMinor', 'issuedAt', 'expiresAt', 'qrToken'
+      ])
+      && data.icanId is string && data.icanId.size() <= 32 && data.icanId.matches('^[A-Z0-9\\-]+$')
+      && data.ownerUid is string && isValidId(data.ownerUid)
+      && data.displayName is string && data.displayName.size() <= 120
+      && data.statusTier is string && data.statusTier.size() <= 64
+      && (!('extraTiers' in data) || isStringList(data.extraTiers, 10))
+      && data.countryCode is string && data.countryCode.size() <= 4
+      && data.region is string && data.region.size() <= 100
+      && data.cardStatus in ['active', 'suspended', 'revoked']
+      && data.isMinor is bool
+      && data.issuedAt is string && data.issuedAt.size() <= 32
+      && data.expiresAt is string && data.expiresAt.size() <= 32
+      && data.qrToken is string && data.qrToken.size() <= 64;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['countryCode', 'lastNumber', 'updatedAt'])
+      && data.keys().hasOnly(['countryCode', 'lastNumber', 'updatedAt'])
+      && data.countryCode is string && data.countryCode.size() <= 8
+      && data.lastNumber is number && data.lastNumber >= 0 && data.lastNumber <= 999999
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll([
+        'certCode', 'ownerUid', 'recipientName', 'category',
+        'titleUz', 'titleEn', 'titleRu', 'issuerName', 'issuedAt', 'status'
+      ])
+      && data.keys().hasOnly([
+        'certCode', 'ownerUid', 'icanId', 'recipientName', 'category',
+        'titleUz', 'titleEn', 'titleRu', 'issuerName', 'issuedAt', 'status'
+      ])
+      && data.certCode is string && data.certCode.size() <= 40 && data.certCode.matches('^[A-Z0-9\\-]+$')
+      && data.ownerUid is string && isValidId(data.ownerUid)
+      && isOptString(data, 'icanId', 32)
+      && data.recipientName is string && data.recipientName.size() <= 120
+      && data.category is string && data.category.size() <= 64
+      && data.titleUz is string && data.titleUz.size() <= 180
+      && data.titleEn is string && data.titleEn.size() <= 180
+      && data.titleRu is string && data.titleRu.size() <= 180
+      && data.issuerName is string && data.issuerName.size() <= 120
+      && data.issuedAt is string && data.issuedAt.size() <= 32
+      && data.status in ['active', 'revoked'];
+    }
+
+    function isValidPointsEntry(data) {
+      return data.keys().hasAll(['userUid', 'delta', 'reason', 'category', 'createdBy', 'createdAt'])
+      && data.keys().hasOnly(['userUid', 'memberName', 'icanId', 'delta', 'reason', 'category', 'createdBy', 'createdAt'])
+      && data.userUid is string && isValidId(data.userUid)
+      && isOptString(data, 'memberName', 120)
+      && isOptString(data, 'icanId', 32)
+      && data.delta is number && data.delta >= -5000 && data.delta <= 5000
+      && data.reason is string && data.reason.size() <= 240
+      && data.category is string && data.category.size() <= 64
+      && data.createdBy is string && data.createdBy.size() <= 128
+      && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'userUid', 'titleUz', 'titleEn', 'titleRu',
+        'bodyUz', 'bodyEn', 'bodyRu', 'type', 'isRead', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'userUid', 'titleUz', 'titleEn', 'titleRu',
+        'bodyUz', 'bodyEn', 'bodyRu', 'type', 'isRead', 'createdAt'
+      ])
+      && data.userUid is string && isValidId(data.userUid)
+      && data.titleUz is string && data.titleUz.size() <= 160
+      && data.titleEn is string && data.titleEn.size() <= 160
+      && data.titleRu is string && data.titleRu.size() <= 160
+      && data.bodyUz is string && data.bodyUz.size() <= 400
+      && data.bodyEn is string && data.bodyEn.size() <= 400
+      && data.bodyRu is string && data.bodyRu.size() <= 400
+      && data.type in ['approval', 'id_card', 'certificate', 'points', 'system']
+      && data.isRead is bool
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+      && data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'reason', 'createdAt'])
+      && data.actorUid is string && isValidId(data.actorUid)
+      && data.actorEmail is string && data.actorEmail.size() <= 200
+      && data.action is string && data.action.size() <= 80
+      && data.entityType is string && data.entityType.size() <= 64
+      && data.entityId is string && data.entityId.size() <= 128
+      && data.summary is string && data.summary.size() <= 320
+      && isOptString(data, 'reason', 320)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['nameUz', 'nameEn', 'nameRu', 'level', 'region', 'coordinatorName', 'membersCount', 'status'])
+      && data.keys().hasOnly(['nameUz', 'nameEn', 'nameRu', 'level', 'region', 'district', 'coordinatorName', 'membersCount', 'status'])
+      && data.nameUz is string && data.nameUz.size() <= 140
+      && data.nameEn is string && data.nameEn.size() <= 140
+      && data.nameRu is string && data.nameRu.size() <= 140
+      && data.level in ['region', 'district', 'university', 'school']
+      && data.region is string && data.region.size() <= 100
+      && isOptString(data, 'district', 100)
+      && data.coordinatorName is string && data.coordinatorName.size() <= 120
+      && data.membersCount is number && data.membersCount >= 0 && data.membersCount <= 1000000
+      && data.status in ['active', 'forming'];
+    }
+
+    function isValidModuleItem(data) {
+      return data.keys().hasAll(['moduleType', 'titleUz', 'titleEn', 'titleRu', 'summaryUz', 'summaryEn', 'summaryRu', 'category', 'dateLabel', 'status'])
+      && data.keys().hasOnly(['moduleType', 'titleUz', 'titleEn', 'titleRu', 'summaryUz', 'summaryEn', 'summaryRu', 'category', 'dateLabel', 'region', 'organization', 'country', 'requirements', 'funding', 'sourceUrl', 'status'])
+      && data.moduleType in ['academy', 'projects', 'volunteer', 'opportunities', 'research', 'events', 'media', 'help']
+      && data.titleUz is string && data.titleUz.size() <= 180
+      && data.titleEn is string && data.titleEn.size() <= 180
+      && data.titleRu is string && data.titleRu.size() <= 180
+      && data.summaryUz is string && data.summaryUz.size() <= 500
+      && data.summaryEn is string && data.summaryEn.size() <= 500
+      && data.summaryRu is string && data.summaryRu.size() <= 500
+      && data.category is string && data.category.size() <= 80
+      && data.dateLabel is string && data.dateLabel.size() <= 64
+      && isOptString(data, 'region', 100)
+      && isOptString(data, 'organization', 120)
+      && isOptString(data, 'country', 80)
+      && isOptString(data, 'requirements', 400)
+      && isOptString(data, 'funding', 120)
+      && isOptString(data, 'sourceUrl', 300)
+      && data.status in ['open', 'active', 'completed'];
+    }
+
+    function isValidSupportTicket(data) {
+      return data.keys().hasAll(['userUid', 'senderName', 'senderEmail', 'category', 'subject', 'message', 'status', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['userUid', 'senderName', 'senderEmail', 'category', 'subject', 'message', 'status', 'adminReply', 'repliedBy', 'createdAt', 'updatedAt'])
+      && data.userUid is string && isValidId(data.userUid)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+      && data.senderEmail is string && data.senderEmail.size() <= 200
+      && data.category in ['membership', 'technical', 'program', 'suggestion', 'complaint']
+      && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160
+      && data.message is string && data.message.size() >= 5 && data.message.size() <= 1200
+      && data.status in ['open', 'in_progress', 'resolved']
+      && isOptString(data, 'adminReply', 1000)
+      && isOptString(data, 'repliedBy', 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // ─── Collections ────────────────────────────────────────────────────────────
+
+    // Startup connectivity check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Private user profiles (PII strictly owner or admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isEmailVerified() && isValidUserProfile(incoming())
+        && incoming().uid == uid
+        && (isOwner(uid) || isAdmin())
+        && incoming().membershipTier == 'participant'
+        && incoming().pointsTotal == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isEmailVerified() && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'preferredLang', 'firstName', 'lastName', 'middleName',
+            'birthDate', 'isMinor', 'phone', 'countryCode', 'region', 'district',
+            'institution', 'educationStage', 'specialty', 'interests', 'languages',
+            'joinGoal', 'dataConsent', 'guardianConsent', 'guardianName',
+            'avatarUrl', 'updatedAt'
+          ]))
+        );
+      allow delete: if false;
+    }
+
+    // RBAC Role Assignments (owner can read own role; super admins manage)
+    match /userRoles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isSuperAdmin() && isValidUserRole(incoming())
+        && incoming().uid == uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isSuperAdmin() && isValidUserRole(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // Membership Applications (owner reads/creates own; admin reviews)
+    match /applications/{appId} {
+      allow get: if isValidId(appId) && (isSignedIn() && (existing().applicantUid == request.auth.uid || isAdmin()));
+      allow list: if isSignedIn() && (isAdmin() || resource.data.applicantUid == request.auth.uid);
+      allow create: if isValidId(appId) && isEmailVerified() && isValidApplication(incoming())
+        && incoming().applicantUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(appId) && isEmailVerified() && isValidApplication(incoming())
+        && incoming().applicantUid == existing().applicantUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().applicantUid == request.auth.uid
+            && existing().status in ['pending', 'revision']
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'birthDate', 'isMinor', 'guardianConsent', 'guardianName',
+              'countryCode', 'region', 'district', 'institution', 'educationStage', 'specialty',
+              'interests', 'languages', 'joinGoal', 'requestedTier', 'status', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    // Public non-PII Digital ID Cards (single get is public for QR verification)
+    match /idCards/{icanId} {
+      allow get: if isValidId(icanId);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(icanId) && isAdmin() && isValidIdCard(incoming())
+        && incoming().icanId == icanId;
+      allow update: if isValidId(icanId) && isAdmin() && isValidIdCard(incoming())
+        && incoming().icanId == existing().icanId
+        && incoming().ownerUid == existing().ownerUid;
+      allow delete: if false;
+    }
+
+    // Atomic ID Sequence Counters
+    match /counters/{countryCode} {
+      allow get: if isValidId(countryCode) && isAdmin();
+      allow create: if isValidId(countryCode) && isAdmin() && isValidCounter(incoming())
+        && incoming().countryCode == countryCode
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(countryCode) && isAdmin() && isValidCounter(incoming())
+        && incoming().countryCode == existing().countryCode
+        && incoming().lastNumber >= existing().lastNumber
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Verifiable Certificates (public get by exact code)
+    match /certificates/{certCode} {
+      allow get: if isValidId(certCode);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(certCode) && isAdmin() && isValidCertificate(incoming())
+        && incoming().certCode == certCode;
+      allow update: if isValidId(certCode) && isAdmin() && isValidCertificate(incoming())
+        && incoming().certCode == existing().certCode
+        && incoming().ownerUid == existing().ownerUid;
+      allow delete: if false;
+    }
+
+    // Points Ledger (append-only)
+    match /pointsLedger/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(entryId) && isAdmin() && isValidPointsEntry(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Notifications
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(notifId) && isAdmin() && isValidNotification(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(notifId) && isEmailVerified() && isValidNotification(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+        && existing().userUid == request.auth.uid;
+      allow delete: if false;
+    }
+
+    // Immutable Audit Logs (append-only by admins)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Regional / Institutional Teams (public catalog, admin write)
+    match /teams/{teamId} {
+      allow get, list: if true;
+      allow create: if isValidId(teamId) && isAdmin() && isValidTeam(incoming());
+      allow update: if isValidId(teamId) && isAdmin() && isValidTeam(incoming());
+      allow delete: if isValidId(teamId) && isSuperAdmin();
+    }
+
+    // Ecosystem Modules (Academy, Projects, Volunteer, Opportunities, Research, Events, Media, Help)
+    match /modules/{itemId} {
+      allow get, list: if true;
+      allow create: if isValidId(itemId) && isAdmin() && isValidModuleItem(incoming());
+      allow update: if isValidId(itemId) && isAdmin() && isValidModuleItem(incoming());
+      allow delete: if isValidId(itemId) && isSuperAdmin();
+    }
+
+    // Help & Support Tickets (owner reads/creates own; admins list/respond)
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(ticketId) && isEmailVerified() && isValidSupportTicket(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId) && isAdmin() && isValidSupportTicket(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(ticketId) && isSuperAdmin();
+    }
+  }
+}

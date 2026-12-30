@@ -1,0 +1,263 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private member account and personal data profile (PII strictly owner/admin only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "preferredLang": { "type": "string", "enum": ["uz", "en", "ru"] },
+        "firstName": { "type": "string", "maxLength": 80 },
+        "lastName": { "type": "string", "maxLength": 80 },
+        "middleName": { "type": "string", "maxLength": 80 },
+        "birthDate": { "type": "string", "maxLength": 16 },
+        "isMinor": { "type": "boolean" },
+        "phone": { "type": "string", "maxLength": 32 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "region": { "type": "string", "maxLength": 100 },
+        "district": { "type": "string", "maxLength": 100 },
+        "institution": { "type": "string", "maxLength": 160 },
+        "educationStage": { "type": "string", "maxLength": 80 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "interests": { "type": "array" },
+        "languages": { "type": "array" },
+        "joinGoal": { "type": "string", "maxLength": 1000 },
+        "dataConsent": { "type": "boolean" },
+        "guardianConsent": { "type": "boolean" },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 400 },
+        "membershipTier": { "type": "string", "maxLength": 64 },
+        "membershipTiers": { "type": "array" },
+        "icanId": { "type": "string", "maxLength": 32 },
+        "pointsTotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "preferredLang", "firstName", "lastName", "isMinor", "dataConsent", "membershipTier", "pointsTotal", "createdAt", "updatedAt"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "RBAC role assignment with geographic or institutional scope.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "roleCode": { "type": "string", "enum": ["super_admin", "chair", "vice_chair", "vice_chair_internal", "vice_chair_external", "central_admin", "direction_coordinator", "region_coordinator", "district_coordinator", "institution_coordinator", "moderator", "official_member", "volunteer", "youth_leader", "expert", "partner", "participant"] },
+        "scopeType": { "type": "string", "enum": ["global", "direction", "region", "district", "institution"] },
+        "scopeValue": { "type": "string", "maxLength": 120 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "roleCode", "scopeType", "scopeValue", "grantedBy", "updatedAt"]
+    },
+    "MembershipApplication": {
+      "title": "MembershipApplication",
+      "description": "Formal membership application awaiting admin/coordinator review.",
+      "type": "object",
+      "properties": {
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "birthDate": { "type": "string", "maxLength": 16 },
+        "isMinor": { "type": "boolean" },
+        "guardianConsent": { "type": "boolean" },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "region": { "type": "string", "maxLength": 100 },
+        "district": { "type": "string", "maxLength": 100 },
+        "institution": { "type": "string", "maxLength": 160 },
+        "educationStage": { "type": "string", "maxLength": 80 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "interests": { "type": "array" },
+        "languages": { "type": "array" },
+        "joinGoal": { "type": "string", "maxLength": 1000 },
+        "requestedTier": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "revision"] },
+        "approvedTier": { "type": "string", "maxLength": 64 },
+        "assignedIcanId": { "type": "string", "maxLength": 32 },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicantUid", "fullName", "email", "phone", "birthDate", "isMinor", "countryCode", "region", "district", "institution", "requestedTier", "status", "createdAt", "updatedAt"]
+    },
+    "IdCard": {
+      "title": "IdCard",
+      "description": "Publicly verifiable digital ID card with zero private PII (minor fields masked).",
+      "type": "object",
+      "properties": {
+        "icanId": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "statusTier": { "type": "string", "maxLength": 64 },
+        "extraTiers": { "type": "array" },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "region": { "type": "string", "maxLength": 100 },
+        "cardStatus": { "type": "string", "enum": ["active", "suspended", "revoked"] },
+        "isMinor": { "type": "boolean" },
+        "issuedAt": { "type": "string", "maxLength": 32 },
+        "expiresAt": { "type": "string", "maxLength": 32 },
+        "qrToken": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["icanId", "ownerUid", "displayName", "statusTier", "countryCode", "region", "cardStatus", "isMinor", "issuedAt", "expiresAt", "qrToken"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Atomic sequence counter for ICAN ID generation by country code.",
+      "type": "object",
+      "properties": {
+        "countryCode": { "type": "string", "maxLength": 8 },
+        "lastNumber": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["countryCode", "lastNumber", "updatedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Verifiable official ICAN certificate record.",
+      "type": "object",
+      "properties": {
+        "certCode": { "type": "string", "maxLength": 40, "pattern": "^[A-Z0-9\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "icanId": { "type": "string", "maxLength": 32 },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 64 },
+        "titleUz": { "type": "string", "maxLength": 180 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleRu": { "type": "string", "maxLength": 180 },
+        "issuerName": { "type": "string", "maxLength": 120 },
+        "issuedAt": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "revoked"] }
+      },
+      "required": ["certCode", "ownerUid", "recipientName", "category", "titleUz", "titleEn", "titleRu", "issuerName", "issuedAt", "status"]
+    },
+    "PointsEntry": {
+      "title": "PointsEntry",
+      "description": "Member activity points ledger entry.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "icanId": { "type": "string", "maxLength": 32 },
+        "delta": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "delta", "reason", "category", "createdBy", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Localized user notification.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "maxLength": 128 },
+        "titleUz": { "type": "string", "maxLength": 160 },
+        "titleEn": { "type": "string", "maxLength": 160 },
+        "titleRu": { "type": "string", "maxLength": 160 },
+        "bodyUz": { "type": "string", "maxLength": 400 },
+        "bodyEn": { "type": "string", "maxLength": 400 },
+        "bodyRu": { "type": "string", "maxLength": 400 },
+        "type": { "type": "string", "enum": ["approval", "id_card", "certificate", "points", "system"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "titleUz", "titleEn", "titleRu", "bodyUz", "bodyEn", "bodyRu", "type", "isRead", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 320 },
+        "reason": { "type": "string", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Regional, district, university, or school ICAN chapter team.",
+      "type": "object",
+      "properties": {
+        "nameUz": { "type": "string", "maxLength": 140 },
+        "nameEn": { "type": "string", "maxLength": 140 },
+        "nameRu": { "type": "string", "maxLength": 140 },
+        "level": { "type": "string", "enum": ["region", "district", "university", "school"] },
+        "region": { "type": "string", "maxLength": 100 },
+        "district": { "type": "string", "maxLength": 100 },
+        "coordinatorName": { "type": "string", "maxLength": 120 },
+        "membersCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "forming"] }
+      },
+      "required": ["nameUz", "nameEn", "nameRu", "level", "region", "coordinatorName", "membersCount", "status"]
+    },
+    "ModuleItem": {
+      "title": "ModuleItem",
+      "description": "Catalog record for Academy, Projects, Volunteer, Opportunities, Research, Events, Media, or Help.",
+      "type": "object",
+      "properties": {
+        "moduleType": { "type": "string", "enum": ["academy", "projects", "volunteer", "opportunities", "research", "events", "media", "help"] },
+        "titleUz": { "type": "string", "maxLength": 180 },
+        "titleEn": { "type": "string", "maxLength": 180 },
+        "titleRu": { "type": "string", "maxLength": 180 },
+        "summaryUz": { "type": "string", "maxLength": 500 },
+        "summaryEn": { "type": "string", "maxLength": 500 },
+        "summaryRu": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 80 },
+        "dateLabel": { "type": "string", "maxLength": 64 },
+        "region": { "type": "string", "maxLength": 100 },
+        "organization": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "requirements": { "type": "string", "maxLength": 400 },
+        "funding": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "active", "completed"] }
+      },
+      "required": ["moduleType", "titleUz", "titleEn", "titleRu", "summaryUz", "summaryEn", "summaryRu", "category", "dateLabel", "status"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Help & support inquiries, membership requests, suggestions, and complaints.",
+      "type": "object",
+      "properties": {
+        "userUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderEmail": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["membership", "technical", "program", "suggestion", "complaint"] },
+        "subject": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "repliedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userUid", "senderName", "senderEmail", "category", "subject", "message", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private member profile and PII" },
+    "/userRoles/{uid}": { "schema": { "$ref": "#/entities/UserRole" }, "description": "RBAC role and scope assignments" },
+    "/applications/{appId}": { "schema": { "$ref": "#/entities/MembershipApplication" }, "description": "Membership applications" },
+    "/idCards/{icanId}": { "schema": { "$ref": "#/entities/IdCard" }, "description": "Publicly verifiable ID cards (no private PII)" },
+    "/counters/{countryCode}": { "schema": { "$ref": "#/entities/Counter" }, "description": "ICAN ID sequence counters" },
+    "/certificates/{certCode}": { "schema": { "$ref": "#/entities/Certificate" }, "description": "Verifiable certificates" },
+    "/pointsLedger/{entryId}": { "schema": { "$ref": "#/entities/PointsEntry" }, "description": "Points history ledger" },
+    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/NotificationItem" }, "description": "User notifications" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable admin audit log" },
+    "/teams/{teamId}": { "schema": { "$ref": "#/entities/Team" }, "description": "Regional and institutional teams" },
+    "/modules/{itemId}": { "schema": { "$ref": "#/entities/ModuleItem" }, "description": "Ecosystem module records" },
+    "/supportTickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "User support inquiries and admin responses" }
+  }
+}

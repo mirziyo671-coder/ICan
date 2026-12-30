@@ -1,0 +1,6 @@
+{
+  "name": "ICAN GLOBAL",
+  "description": "International Coalition for Advancement of Nature and Humanity — unified digital membership, ID card verification, personal cabinet, and administration platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
