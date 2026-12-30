@@ -24,10 +24,14 @@ import {
   type AuditLog,
   type CardStatus,
   type Certificate,
+  type EnrollmentStatus,
+  type GdprRequest,
+  type GdprRequestStatus,
   type IdCard,
   type Lang,
   type MembershipApplication,
   type MembershipTier,
+  type ModuleEnrollment,
   type ModuleItem,
   type NotificationItem,
   type PointsEntry,
@@ -37,8 +41,11 @@ import {
   type SupportStatus,
   type SupportTicket,
   type Team,
+  type TelegramLinkCode,
   type UserProfile,
   type UserRole,
+  type VolunteerLog,
+  type VolunteerLogStatus,
 } from '../types/ican.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 
@@ -195,6 +202,8 @@ export async function updateOwnProfile(
       | 'joinGoal'
       | 'guardianConsent'
       | 'guardianName'
+      | 'guardianPhone'
+      | 'guardianRelation'
     >
   >,
 ) {
@@ -222,6 +231,8 @@ export interface SubmitApplicationInput {
   birthDate: string;
   guardianConsent: boolean;
   guardianName?: string;
+  guardianPhone?: string;
+  guardianRelation?: string;
   countryCode: string;
   region: string;
   district: string;
@@ -253,6 +264,8 @@ export async function submitMembershipApplication(input: SubmitApplicationInput)
     isMinor,
     guardianConsent: isMinor ? Boolean(input.guardianConsent) : true,
     guardianName: isMinor ? (input.guardianName || '').trim().slice(0, 120) : '',
+    guardianPhone: isMinor ? (input.guardianPhone || '').trim().slice(0, 32) : '',
+    guardianRelation: isMinor ? (input.guardianRelation || '').trim().slice(0, 64) : '',
     countryCode: input.countryCode.trim().toUpperCase().slice(0, 4),
     region: input.region.trim().slice(0, 100),
     district: input.district.trim().slice(0, 100),
@@ -288,6 +301,8 @@ export async function submitMembershipApplication(input: SubmitApplicationInput)
       joinGoal: input.joinGoal.trim().slice(0, 1000),
       guardianConsent: isMinor ? Boolean(input.guardianConsent) : true,
       guardianName: isMinor ? (input.guardianName || '').trim().slice(0, 120) : '',
+      guardianPhone: isMinor ? (input.guardianPhone || '').trim().slice(0, 32) : '',
+      guardianRelation: isMinor ? (input.guardianRelation || '').trim().slice(0, 64) : '',
       preferredLang: input.preferredLang,
     });
     return appRef.id;
@@ -438,6 +453,9 @@ export async function fetchAdminDashboardData() {
       teamsSnap,
       modulesSnap,
       ticketsSnap,
+      enrollmentsSnap,
+      volunteerLogsSnap,
+      gdprSnap,
     ] = await Promise.all([
       getDocs(query(collection(db, 'applications'), limit(100))),
       getDocs(query(collection(db, 'idCards'), limit(100))),
@@ -448,23 +466,33 @@ export async function fetchAdminDashboardData() {
       getDocs(query(collection(db, 'teams'), limit(50))),
       getDocs(query(collection(db, 'modules'), limit(60))),
       getDocs(query(collection(db, 'supportTickets'), limit(100))),
+      getDocs(query(collection(db, 'moduleEnrollments'), limit(120))),
+      getDocs(query(collection(db, 'volunteerLogs'), limit(120))),
+      getDocs(query(collection(db, 'gdprRequests'), limit(60))),
     ]);
 
-    const auditLogs = auditsSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) }))
-      .sort((a, b) => {
+    const sortDesc = <T extends { createdAt?: unknown }>(list: T[]) =>
+      list.sort((a, b) => {
         const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
         const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
         return tb - ta;
       });
 
-    const supportTickets = ticketsSnap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicket, 'id'>) }))
-      .sort((a, b) => {
-        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
-        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
-        return tb - ta;
-      });
+    const auditLogs = sortDesc(
+      auditsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) })),
+    );
+    const supportTickets = sortDesc(
+      ticketsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicket, 'id'>) })),
+    );
+    const moduleEnrollments = sortDesc(
+      enrollmentsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModuleEnrollment, 'id'>) })),
+    );
+    const volunteerLogs = sortDesc(
+      volunteerLogsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<VolunteerLog, 'id'>) })),
+    );
+    const gdprRequests = sortDesc(
+      gdprSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GdprRequest, 'id'>) })),
+    );
 
     return {
       applications: appsSnap.docs.map((d) => ({
@@ -479,6 +507,9 @@ export async function fetchAdminDashboardData() {
       teams: teamsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Team, 'id'>) })),
       modules: modulesSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModuleItem, 'id'>) })),
       supportTickets,
+      moduleEnrollments,
+      volunteerLogs,
+      gdprRequests,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'admin_dashboard');
@@ -835,6 +866,13 @@ export async function saveModuleItemAdmin(actor: User, item: ModuleItem) {
     summaryUz: item.summaryUz.trim().slice(0, 500),
     summaryEn: item.summaryEn.trim().slice(0, 500),
     summaryRu: item.summaryRu.trim().slice(0, 500),
+    bodyUz: (item.bodyUz || '').trim().slice(0, 2500),
+    bodyEn: (item.bodyEn || '').trim().slice(0, 2500),
+    bodyRu: (item.bodyRu || '').trim().slice(0, 2500),
+    lessonsJson: (item.lessonsJson || '').trim().slice(0, 4000),
+    quizJson: (item.quizJson || '').trim().slice(0, 4000),
+    pointsReward: Math.max(0, Math.min(500, Number(item.pointsReward) || 0)),
+    capacity: Math.max(0, Math.min(10000, Number(item.capacity) || 0)),
     category: item.category.trim().slice(0, 80),
     dateLabel: item.dateLabel.trim().slice(0, 64),
     region: (item.region || '').trim().slice(0, 100),
@@ -1047,3 +1085,417 @@ export async function updateIdCardTiersAdmin(params: {
     handleFirestoreError(error, OperationType.UPDATE, `idCards/${params.icanId}`);
   }
 }
+
+// ─── Phase 2: Module Enrollments, Academy, Volunteer Logs, Telegram Link & GDPR ───
+
+export async function fetchMyEnrollments(uid: string): Promise<ModuleEnrollment[]> {
+  try {
+    const q = query(collection(db, 'moduleEnrollments'), where('userUid', '==', uid), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ModuleEnrollment, 'id'>) }))
+      .sort((a, b) => {
+        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return tb - ta;
+      });
+  } catch (error) {
+    console.error('Error loading enrollments:', error);
+    return [];
+  }
+}
+
+export async function enrollInModule(params: {
+  user: User;
+  profile: UserProfile | null;
+  module: ModuleItem;
+  status: 'enrolled' | 'applied' | 'registered' | 'saved';
+  motivation?: string;
+}): Promise<string> {
+  const docId = `${params.module.id}_${params.user.uid}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const ref = doc(db, 'moduleEnrollments', docId);
+  const memberName = params.profile
+    ? `${params.profile.firstName} ${params.profile.lastName}`.trim()
+    : params.user.displayName || params.user.email || 'Member';
+  try {
+    await setDoc(ref, {
+      moduleId: params.module.id,
+      moduleType: params.module.moduleType,
+      moduleTitle: params.module.titleUz.slice(0, 180),
+      userUid: params.user.uid,
+      memberName: memberName.slice(0, 120),
+      memberEmail: (params.user.email || '').slice(0, 200),
+      icanId: params.profile?.icanId || '',
+      status: params.status,
+      motivation: (params.motivation || '').trim().slice(0, 1000),
+      completedLessons: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `moduleEnrollments/${docId}`);
+  }
+}
+
+export async function updateAcademyProgress(params: {
+  enrollmentId: string;
+  completedLessons: number[];
+  quizScore?: number;
+  markCompleted?: boolean;
+}) {
+  const ref = doc(db, 'moduleEnrollments', params.enrollmentId);
+  const payload: Record<string, unknown> = {
+    completedLessons: params.completedLessons.slice(0, 30),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof params.quizScore === 'number') {
+    payload.quizScore = Math.max(0, Math.min(100, Math.round(params.quizScore)));
+  }
+  if (params.markCompleted) {
+    payload.status = 'completed';
+  }
+  try {
+    await updateDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `moduleEnrollments/${params.enrollmentId}`);
+  }
+}
+
+export async function removeSavedBookmark(enrollmentId: string) {
+  try {
+    await deleteDoc(doc(db, 'moduleEnrollments', enrollmentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `moduleEnrollments/${enrollmentId}`);
+  }
+}
+
+export async function reviewEnrollmentAdmin(params: {
+  actor: User;
+  enrollment: ModuleEnrollment;
+  status: EnrollmentStatus;
+  reviewNote: string;
+  issueCert?: boolean;
+  certTitleUz?: string;
+  pointsReward?: number;
+}): Promise<string | undefined> {
+  const batch = writeBatch(db);
+  let certCode: string | undefined;
+
+  if (params.issueCert) {
+    const rand = Math.floor(1000 + Math.random() * 8999);
+    const year = new Date().getFullYear();
+    certCode = `ICAN-CERT-${year}-${rand}`;
+    const issuedAt = new Date().toISOString().slice(0, 10);
+    const title = (params.certTitleUz || params.enrollment.moduleTitle).trim().slice(0, 180);
+
+    batch.set(doc(db, 'certificates', certCode), {
+      certCode,
+      ownerUid: params.enrollment.userUid,
+      icanId: params.enrollment.icanId || '',
+      recipientName: params.enrollment.memberName.slice(0, 120),
+      category:
+        params.enrollment.moduleType === 'academy'
+          ? 'Kursni tamomlash sertifikati'
+          : 'Faollik sertifikati',
+      titleUz: title,
+      titleEn: title,
+      titleRu: title,
+      issuerName: 'ICAN GLOBAL Secretariat',
+      issuedAt,
+      status: 'active',
+    });
+  }
+
+  batch.update(doc(db, 'moduleEnrollments', params.enrollment.id), {
+    status: params.status,
+    reviewNote: params.reviewNote.trim().slice(0, 400),
+    ...(certCode ? { certCode } : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (params.pointsReward && params.pointsReward > 0) {
+    batch.set(doc(collection(db, 'pointsLedger')), {
+      userUid: params.enrollment.userUid,
+      memberName: params.enrollment.memberName.slice(0, 120),
+      icanId: params.enrollment.icanId || '',
+      delta: params.pointsReward,
+      category: params.enrollment.moduleType,
+      reason: `${params.enrollment.moduleTitle} (${params.status})`.slice(0, 240),
+      createdBy: params.actor.uid,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', params.enrollment.userUid), {
+      pointsTotal: increment(params.pointsReward),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(collection(db, 'notifications')), {
+    userUid: params.enrollment.userUid,
+    titleUz: `${params.enrollment.moduleTitle}: ${params.status}`,
+    titleEn: `${params.enrollment.moduleTitle}: ${params.status}`,
+    titleRu: `${params.enrollment.moduleTitle}: ${params.status}`,
+    bodyUz: certCode
+      ? `Tabriklaymiz! Sertifikatingiz berildi: ${certCode}`
+      : params.reviewNote.trim().slice(0, 360) || 'Dastur holati yangilandi.',
+    bodyEn: certCode
+      ? `Congratulations! Certificate issued: ${certCode}`
+      : params.reviewNote.trim().slice(0, 360) || 'Program status updated.',
+    bodyRu: certCode
+      ? `Поздравляем! Выдан сертификат: ${certCode}`
+      : params.reviewNote.trim().slice(0, 360) || 'Статус программы обновлён.',
+    type: certCode ? 'certificate' : 'system',
+    isRead: false,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(doc(collection(db, 'auditLogs')), {
+    actorUid: params.actor.uid,
+    actorEmail: params.actor.email || '',
+    action: 'enrollment.review',
+    entityType: 'moduleEnrollment',
+    entityId: params.enrollment.id,
+    summary: `${params.enrollment.memberName} · ${params.enrollment.moduleTitle} → ${params.status}`,
+    reason: certCode ? `Cert: ${certCode}` : params.reviewNote.trim().slice(0, 320),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return certCode;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `moduleEnrollments/${params.enrollment.id}`);
+  }
+}
+
+export async function submitVolunteerLog(params: {
+  user: User;
+  profile: UserProfile | null;
+  moduleId?: string;
+  taskTitle: string;
+  hours: number;
+  activityDate: string;
+  report: string;
+}): Promise<string> {
+  const ref = doc(collection(db, 'volunteerLogs'));
+  const memberName = params.profile
+    ? `${params.profile.firstName} ${params.profile.lastName}`.trim()
+    : params.user.displayName || params.user.email || 'Volunteer';
+  try {
+    await setDoc(ref, {
+      userUid: params.user.uid,
+      memberName: memberName.slice(0, 120),
+      icanId: params.profile?.icanId || '',
+      moduleId: params.moduleId || '',
+      taskTitle: params.taskTitle.trim().slice(0, 160),
+      hours: Math.max(0.5, Math.min(100, Number(params.hours) || 1)),
+      activityDate: params.activityDate.trim().slice(0, 16),
+      report: params.report.trim().slice(0, 1200),
+      status: 'pending' as VolunteerLogStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'volunteerLogs');
+  }
+}
+
+export async function fetchMyVolunteerLogs(uid: string): Promise<VolunteerLog[]> {
+  try {
+    const q = query(collection(db, 'volunteerLogs'), where('userUid', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<VolunteerLog, 'id'>) }))
+      .sort((a, b) => {
+        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return tb - ta;
+      });
+  } catch (error) {
+    console.error('Error loading volunteer logs:', error);
+    return [];
+  }
+}
+
+export async function reviewVolunteerLogAdmin(params: {
+  actor: User;
+  log: VolunteerLog;
+  status: 'approved' | 'rejected';
+  awardedPoints: number;
+  reviewNote: string;
+}) {
+  const batch = writeBatch(db);
+  const pts = params.status === 'approved' ? Math.max(0, Math.min(1000, Math.round(params.awardedPoints))) : 0;
+
+  batch.update(doc(db, 'volunteerLogs', params.log.id), {
+    status: params.status,
+    awardedPoints: pts,
+    reviewedBy: params.actor.uid,
+    reviewNote: params.reviewNote.trim().slice(0, 400),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (params.status === 'approved' && pts > 0) {
+    batch.set(doc(collection(db, 'pointsLedger')), {
+      userUid: params.log.userUid,
+      memberName: params.log.memberName.slice(0, 120),
+      icanId: params.log.icanId || '',
+      delta: pts,
+      category: 'Volontyorlik',
+      reason: `${params.log.taskTitle} (${params.log.hours} soat)`.slice(0, 240),
+      createdBy: params.actor.uid,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', params.log.userUid), {
+      pointsTotal: increment(pts),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(collection(db, 'notifications')), {
+    userUid: params.log.userUid,
+    titleUz:
+      params.status === 'approved'
+        ? `Volontyorlik tasdiqlandi (+${pts} ball)`
+        : 'Volontyorlik hisoboti rad etildi',
+    titleEn:
+      params.status === 'approved'
+        ? `Volunteer hours approved (+${pts} pts)`
+        : 'Volunteer report declined',
+    titleRu:
+      params.status === 'approved'
+        ? `Волонтёрские часы подтверждены (+${pts} баллов)`
+        : 'Отчёт волонтёра отклонён',
+    bodyUz: `${params.log.taskTitle} — ${params.log.hours} soat. ${params.reviewNote}`.slice(0, 380),
+    bodyEn: `${params.log.taskTitle} — ${params.log.hours} hrs. ${params.reviewNote}`.slice(0, 380),
+    bodyRu: `${params.log.taskTitle} — ${params.log.hours} ч. ${params.reviewNote}`.slice(0, 380),
+    type: params.status === 'approved' ? 'points' : 'system',
+    isRead: false,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(doc(collection(db, 'auditLogs')), {
+    actorUid: params.actor.uid,
+    actorEmail: params.actor.email || '',
+    action: `volunteer.${params.status}`,
+    entityType: 'volunteerLog',
+    entityId: params.log.id,
+    summary: `${params.log.memberName}: ${params.log.hours} soat → ${params.status} (+${pts})`,
+    reason: params.reviewNote.trim().slice(0, 320),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `volunteerLogs/${params.log.id}`);
+  }
+}
+
+export async function createTelegramLinkCode(params: {
+  user: User;
+  profile: UserProfile | null;
+}): Promise<TelegramLinkCode> {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 8; i += 1) {
+    code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  const expiresAtMs = Date.now() + 15 * 60 * 1000;
+  const displayName = params.profile
+    ? `${params.profile.firstName} ${params.profile.lastName}`.trim()
+    : params.user.displayName || params.user.email || 'Member';
+  const payload = {
+    code,
+    userUid: params.user.uid,
+    email: (params.user.email || '').slice(0, 200),
+    displayName: displayName.slice(0, 120),
+    icanId: params.profile?.icanId || '',
+    expiresAtMs,
+    used: false,
+    createdAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'telegramLinkCodes', code), payload);
+    return {
+      code,
+      userUid: params.user.uid,
+      email: payload.email,
+      displayName: payload.displayName,
+      icanId: payload.icanId,
+      expiresAtMs,
+      used: false,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `telegramLinkCodes/${code}`);
+  }
+}
+
+export async function submitGdprRequest(params: {
+  user: User;
+  requestType: 'deletion' | 'export';
+  reason?: string;
+}): Promise<string> {
+  const ref = doc(collection(db, 'gdprRequests'));
+  try {
+    await setDoc(ref, {
+      userUid: params.user.uid,
+      userEmail: (params.user.email || '').slice(0, 200),
+      requestType: params.requestType,
+      reason: (params.reason || '').trim().slice(0, 600),
+      status: 'pending' as GdprRequestStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'gdprRequests');
+  }
+}
+
+export async function fetchMyGdprRequests(uid: string): Promise<GdprRequest[]> {
+  try {
+    const q = query(collection(db, 'gdprRequests'), where('userUid', '==', uid), limit(20));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<GdprRequest, 'id'>) }))
+      .sort((a, b) => {
+        const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+        return tb - ta;
+      });
+  } catch (error) {
+    console.error('Error loading GDPR requests:', error);
+    return [];
+  }
+}
+
+export async function updateGdprRequestAdmin(params: {
+  actor: User;
+  request: GdprRequest;
+  status: GdprRequestStatus;
+}) {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'gdprRequests', params.request.id), {
+    status: params.status,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(collection(db, 'auditLogs')), {
+    actorUid: params.actor.uid,
+    actorEmail: params.actor.email || '',
+    action: `gdpr.${params.status}`,
+    entityType: 'gdprRequest',
+    entityId: params.request.id,
+    summary: `${params.request.userEmail} (${params.request.requestType}) → ${params.status}`,
+    reason: 'Privacy request update',
+    createdAt: serverTimestamp(),
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `gdprRequests/${params.request.id}`);
+  }
+}
+

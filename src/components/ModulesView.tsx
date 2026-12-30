@@ -1,16 +1,45 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ExternalLink, Search, X } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  ArrowRight,
+  Bookmark,
+  BookmarkCheck,
+  CheckCircle2,
+  Circle,
+  ExternalLink,
+  Search,
+  X,
+} from 'lucide-react';
 import { MODULE_LABELS } from '../i18n/translations.ts';
 import {
+  enrollInModule,
+  fetchMyEnrollments,
   fetchPublicModules,
   fetchPublicTeams,
   getCachedModules,
   getCachedTeams,
+  removeSavedBookmark,
+  submitVolunteerLog,
+  updateAcademyProgress,
 } from '../lib/icanService.ts';
-import type { Lang, ModuleItem, ModuleType, PageView, Team } from '../types/ican.ts';
+import { checkRateLimit, markRateLimit } from '../lib/rateLimit.ts';
+import type {
+  AcademyLesson,
+  AcademyQuizQuestion,
+  Lang,
+  ModuleEnrollment,
+  ModuleItem,
+  ModuleType,
+  PageView,
+  Team,
+  UserProfile,
+} from '../types/ican.ts';
 
 interface ModulesViewProps {
   lang: Lang;
+  user?: User | null;
+  profile?: UserProfile | null;
+  onSignIn?: () => Promise<void>;
   onNavigate?: (view: PageView) => void;
 }
 
@@ -26,15 +55,72 @@ const MODULE_TYPES: ('all' | ModuleType)[] = [
   'help',
 ];
 
-export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
+function parseLessons(raw?: string): AcademyLesson[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.title === 'string')
+      .map((item) => ({
+        title: String(item.title),
+        summary: String(item.summary || ''),
+        durationMin: Number(item.durationMin) || 0,
+      }))
+      .slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+function parseQuiz(raw?: string): AcademyQuizQuestion[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item) =>
+          item &&
+          typeof item.question === 'string' &&
+          Array.isArray(item.options) &&
+          item.options.length >= 2,
+      )
+      .map((item) => ({
+        question: String(item.question),
+        options: item.options.map((o: unknown) => String(o)).slice(0, 6),
+        answerIndex: Number(item.answerIndex) || 0,
+      }))
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+export function ModulesView({ lang, user, profile, onSignIn, onNavigate }: ModulesViewProps) {
   const [filter, setFilter] = useState<'all' | ModuleType>('all');
   const [searchText, setSearchText] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | Team['level']>('all');
   const [selectedModule, setSelectedModule] = useState<ModuleItem | null>(null);
 
-  // Instant cached render — refreshes silently in background
   const [modules, setModules] = useState<ModuleItem[]>(() => getCachedModules());
   const [teams, setTeams] = useState<Team[]>(() => getCachedTeams());
+  const [enrollments, setEnrollments] = useState<ModuleEnrollment[]>([]);
+
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Project motivation
+  const [motivation, setMotivation] = useState('');
+
+  // Academy quiz selections
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+
+  // Volunteer log form
+  const [volHours, setVolHours] = useState('2');
+  const [volDate, setVolDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [volReport, setVolReport] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -47,6 +133,45 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (!user) {
+      setEnrollments([]);
+      return;
+    }
+    fetchMyEnrollments(user.uid).then((list) => {
+      if (active) setEnrollments(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    setNotice('');
+    setErrorMsg('');
+    setMotivation('');
+    setQuizAnswers({});
+    setVolReport('');
+  }, [selectedModule?.id]);
+
+  async function refreshEnrollments() {
+    if (!user) return;
+    const list = await fetchMyEnrollments(user.uid);
+    setEnrollments(list);
+  }
+
+  function showSuccess(msg: string) {
+    setErrorMsg('');
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 5000);
+  }
+
+  function showError(msg: string) {
+    setNotice('');
+    setErrorMsg(msg);
+  }
 
   const visibleModules = modules.filter((m) => {
     if (filter !== 'all' && m.moduleType !== filter) return false;
@@ -66,6 +191,566 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
   const visibleTeams = teams
     .filter((team) => levelFilter === 'all' || team.level === levelFilter)
     .sort((a, b) => b.membersCount - a.membersCount);
+
+  const currentEnrollment = selectedModule
+    ? enrollments.find((e) => e.moduleId === selectedModule.id)
+    : undefined;
+
+  async function handleEnrollOrAction(
+    status: 'enrolled' | 'applied' | 'registered' | 'saved',
+    extraMotivation?: string,
+  ) {
+    if (!selectedModule) return;
+    if (!user) {
+      if (onSignIn) await onSignIn();
+      return;
+    }
+    const key = `module_action_${status}_${selectedModule.id}`;
+    const rl = checkRateLimit(key, 8_000);
+    if (!rl.allowed) {
+      showError(
+        lang === 'uz'
+          ? `Iltimos, ${rl.waitSeconds} soniyadan keyin qayta urining.`
+          : lang === 'ru'
+            ? `Повторите попытку через ${rl.waitSeconds} сек.`
+            : `Please wait ${rl.waitSeconds}s before trying again.`,
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await enrollInModule({
+        user,
+        profile: profile || null,
+        module: selectedModule,
+        status,
+        motivation: extraMotivation,
+      });
+      markRateLimit(key);
+      await refreshEnrollments();
+      setMotivation('');
+      showSuccess(
+        status === 'enrolled'
+          ? lang === 'uz'
+            ? 'Kursga yozildingiz!'
+            : lang === 'ru'
+              ? 'Вы записались на курс!'
+              : 'Enrolled successfully!'
+          : status === 'applied'
+            ? lang === 'uz'
+              ? 'Loyihaga arizangiz yuborildi!'
+              : lang === 'ru'
+                ? 'Заявка на проект отправлена!'
+                : 'Application submitted!'
+            : status === 'registered'
+              ? lang === 'uz'
+                ? 'Tadbirga ro‘yxatdan o‘tdingiz!'
+                : lang === 'ru'
+                  ? 'Вы зарегистрированы на событие!'
+                  : 'Registered for event!'
+              : lang === 'uz'
+                ? 'Saqlanganlarga qo‘shildi.'
+                : lang === 'ru'
+                  ? 'Добавлено в сохранённые.'
+                  : 'Saved to your cabinet.',
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Xatolik yuz berdi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveBookmark() {
+    if (!currentEnrollment) return;
+    setBusy(true);
+    try {
+      await removeSavedBookmark(currentEnrollment.id);
+      await refreshEnrollments();
+      showSuccess(
+        lang === 'uz'
+          ? 'Saqlanganlardan olib tashlandi.'
+          : lang === 'ru'
+            ? 'Удалено из сохранённых.'
+            : 'Removed from saved.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleLesson(idx: number) {
+    if (!currentEnrollment) return;
+    const prev = currentEnrollment.completedLessons || [];
+    const next = prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx];
+    setBusy(true);
+    try {
+      await updateAcademyProgress({
+        enrollmentId: currentEnrollment.id,
+        completedLessons: next,
+      });
+      await refreshEnrollments();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSubmitQuiz(quiz: AcademyQuizQuestion[]) {
+    if (!currentEnrollment || quiz.length === 0) return;
+    let correct = 0;
+    quiz.forEach((q, idx) => {
+      if (quizAnswers[idx] === q.answerIndex) correct += 1;
+    });
+    const score = Math.round((correct / quiz.length) * 100);
+    const passed = score >= 60;
+    setBusy(true);
+    try {
+      await updateAcademyProgress({
+        enrollmentId: currentEnrollment.id,
+        completedLessons: currentEnrollment.completedLessons || [],
+        quizScore: score,
+        markCompleted: passed,
+      });
+      await refreshEnrollments();
+      showSuccess(
+        passed
+          ? lang === 'uz'
+            ? `Natija: ${score}% — Kurs yakunlandi! Sertifikat uchun adminga yuborildi.`
+            : lang === 'ru'
+              ? `Результат: ${score}% — Курс завершён! Запрос на сертификат отправлен.`
+              : `Score: ${score}% — Completed! Queued for admin certificate.`
+          : lang === 'uz'
+            ? `Natija: ${score}% — Kamida 60% kerak. Qayta urinib ko‘ring.`
+            : lang === 'ru'
+              ? `Результат: ${score}% — Нужно минимум 60%. Попробуйте ещё раз.`
+              : `Score: ${score}% — At least 60% required. Try again.`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSubmitVolunteer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedModule) return;
+    if (!user) {
+      if (onSignIn) await onSignIn();
+      return;
+    }
+    if (!volReport.trim()) return;
+    const rl = checkRateLimit('volunteer_log_submit', 20_000);
+    if (!rl.allowed) {
+      showError(
+        lang === 'uz'
+          ? `Iltimos, ${rl.waitSeconds} soniya kuting.`
+          : lang === 'ru'
+            ? `Подождите ${rl.waitSeconds} сек.`
+            : `Please wait ${rl.waitSeconds}s.`,
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await submitVolunteerLog({
+        user,
+        profile: profile || null,
+        moduleId: selectedModule.id,
+        taskTitle: selectedModule.titleUz,
+        hours: Number(volHours) || 1,
+        activityDate: volDate,
+        report: volReport,
+      });
+      markRateLimit('volunteer_log_submit');
+      setVolReport('');
+      showSuccess(
+        lang === 'uz'
+          ? 'Volontyorlik hisoboti yuborildi. Tasdiqlangach ball qo‘shiladi.'
+          : lang === 'ru'
+            ? 'Отчёт волонтёра отправлен. После проверки начислятся баллы.'
+            : 'Volunteer report submitted. Points will be awarded after approval.',
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Xatolik yuz berdi.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderSelectedBody(mod: ModuleItem) {
+    const body =
+      lang === 'uz' ? mod.bodyUz : lang === 'ru' ? mod.bodyRu || mod.bodyUz : mod.bodyEn || mod.bodyUz;
+    const lessons = parseLessons(mod.lessonsJson);
+    const quiz = parseQuiz(mod.quizJson);
+    const completedLessons = currentEnrollment?.completedLessons || [];
+
+    return (
+      <>
+        {body && (
+          <div className="text-sm text-ink-secondary leading-relaxed whitespace-pre-line border-t border-line pt-4">
+            {body}
+          </div>
+        )}
+
+        {notice && (
+          <div className="p-3 rounded-lg bg-forest-soft border border-forest/25 text-xs text-forest font-medium">
+            {notice}
+          </div>
+        )}
+        {errorMsg && (
+          <div className="p-3 rounded-lg bg-danger-soft border border-danger/25 text-xs text-danger font-medium">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* ACADEMY */}
+        {mod.moduleType === 'academy' && (
+          <div className="space-y-4 pt-4 border-t border-line">
+            {!currentEnrollment ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleEnrollOrAction('enrolled')}
+                className="w-full px-4 py-2.5 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+              >
+                {user
+                  ? lang === 'uz'
+                    ? 'Kursga yozilish'
+                    : lang === 'ru'
+                      ? 'Записаться на курс'
+                      : 'Enroll in course'
+                  : lang === 'uz'
+                    ? 'Kirish va kursga yozilish'
+                    : lang === 'ru'
+                      ? 'Войти и записаться'
+                      : 'Sign in to enroll'}
+              </button>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-forest capitalize">
+                    {lang === 'uz' ? 'Holat:' : 'Status:'} {currentEnrollment.status}
+                  </span>
+                  {typeof currentEnrollment.quizScore === 'number' && (
+                    <span className="font-mono font-semibold text-navy">
+                      Test: {currentEnrollment.quizScore}%
+                    </span>
+                  )}
+                </div>
+
+                {currentEnrollment.certCode && (
+                  <div className="p-3 rounded-lg bg-gold/10 border border-gold/30 text-xs text-navy">
+                    {lang === 'uz' ? 'Berilgan sertifikat:' : 'Issued certificate:'}{' '}
+                    <span className="font-mono font-semibold">{currentEnrollment.certCode}</span>
+                  </div>
+                )}
+
+                {lessons.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-navy">
+                      {lang === 'uz'
+                        ? `Darslar (${completedLessons.length}/${lessons.length})`
+                        : lang === 'ru'
+                          ? `Уроки (${completedLessons.length}/${lessons.length})`
+                          : `Lessons (${completedLessons.length}/${lessons.length})`}
+                    </p>
+                    <div className="space-y-2">
+                      {lessons.map((ls, idx) => {
+                        const done = completedLessons.includes(idx);
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleLesson(idx)}
+                            className={`w-full text-left p-3 rounded-lg border flex items-start gap-2.5 transition-colors ${
+                              done
+                                ? 'bg-forest-soft/50 border-forest/25'
+                                : 'bg-canvas border-line hover:border-navy/30'
+                            }`}
+                          >
+                            {done ? (
+                              <CheckCircle2 className="w-4 h-4 text-forest shrink-0 mt-0.5" />
+                            ) : (
+                              <Circle className="w-4 h-4 text-ink-muted shrink-0 mt-0.5" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-ink">
+                                {idx + 1}. {ls.title}
+                                {ls.durationMin > 0 && (
+                                  <span className="text-ink-muted font-normal ml-1.5">
+                                    ({ls.durationMin} min)
+                                  </span>
+                                )}
+                              </p>
+                              {ls.summary && (
+                                <p className="text-[11px] text-ink-secondary mt-0.5">{ls.summary}</p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {quiz.length > 0 && currentEnrollment.status !== 'completed' && (
+                  <div className="space-y-3 pt-3 border-t border-line">
+                    <p className="text-xs font-semibold text-navy">
+                      {lang === 'uz'
+                        ? 'Yakuniy test (kamida 60% kerak)'
+                        : lang === 'ru'
+                          ? 'Итоговый тест (минимум 60%)'
+                          : 'Final quiz (60% to pass)'}
+                    </p>
+                    {quiz.map((q, qIdx) => (
+                      <div key={qIdx} className="space-y-1.5 text-xs">
+                        <p className="font-medium text-ink">
+                          {qIdx + 1}. {q.question}
+                        </p>
+                        <div className="space-y-1">
+                          {q.options.map((opt, optIdx) => (
+                            <label
+                              key={optIdx}
+                              className={`flex items-center gap-2 p-2 rounded border cursor-pointer ${
+                                quizAnswers[qIdx] === optIdx
+                                  ? 'bg-forest-soft border-forest/40 text-forest'
+                                  : 'bg-canvas border-line text-ink-secondary'
+                              }`}
+                            >
+                              <input
+                                type="radio"
+                                name={`quiz-${qIdx}`}
+                                checked={quizAnswers[qIdx] === optIdx}
+                                onChange={() =>
+                                  setQuizAnswers((prev) => ({ ...prev, [qIdx]: optIdx }))
+                                }
+                              />
+                              <span>{opt}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={busy || Object.keys(quizAnswers).length < quiz.length}
+                      onClick={() => void handleSubmitQuiz(quiz)}
+                      className="w-full py-2 text-xs font-medium text-white bg-navy rounded-lg hover:bg-navy-hover disabled:opacity-50"
+                    >
+                      {lang === 'uz'
+                        ? 'Testni yakunlash'
+                        : lang === 'ru'
+                          ? 'Завершить тест'
+                          : 'Submit quiz'}
+                    </button>
+                  </div>
+                )}
+
+                {quiz.length === 0 && currentEnrollment.status !== 'completed' && (
+                  <p className="text-[11px] text-ink-muted">
+                    {lang === 'uz'
+                      ? 'Darslarni belgilab boring. Yakuniy sertifikat ma’muriyat tomonidan beriladi.'
+                      : 'Track your lessons here. Certificates are issued by administration.'}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PROJECTS */}
+        {mod.moduleType === 'projects' && (
+          <div className="space-y-3 pt-4 border-t border-line">
+            {currentEnrollment ? (
+              <div className="p-3 rounded-lg bg-forest-soft border border-forest/25 text-xs text-forest">
+                {lang === 'uz'
+                  ? `Siz ariza topshirgansiz (${currentEnrollment.status}).`
+                  : `Application status: ${currentEnrollment.status}.`}
+                {currentEnrollment.reviewNote && (
+                  <p className="text-ink-secondary mt-1">{currentEnrollment.reviewNote}</p>
+                )}
+              </div>
+            ) : (
+              <>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {lang === 'uz'
+                      ? 'Qisqa motivatsiya / tajribangiz'
+                      : lang === 'ru'
+                        ? 'Краткая мотивация / опыт'
+                        : 'Brief motivation / experience'}
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={motivation}
+                    onChange={(e) => setMotivation(e.target.value)}
+                    maxLength={800}
+                    className="w-full px-3 py-2 text-xs bg-canvas border border-line-strong rounded-lg"
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleEnrollOrAction('applied', motivation)}
+                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+                >
+                  {user
+                    ? lang === 'uz'
+                      ? 'Loyihaga ariza topshirish'
+                      : lang === 'ru'
+                        ? 'Подать заявку в проект'
+                        : 'Apply to project'
+                    : lang === 'uz'
+                      ? 'Kirish va ariza topshirish'
+                      : 'Sign in to apply'}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* EVENTS */}
+        {mod.moduleType === 'events' && (
+          <div className="pt-4 border-t border-line">
+            {currentEnrollment ? (
+              <div className="p-3 rounded-lg bg-forest-soft border border-forest/25 text-xs font-medium text-forest">
+                {lang === 'uz'
+                  ? `Siz tadbirga ro‘yxatdan o‘tgansiz (${currentEnrollment.status}).`
+                  : `Registered (${currentEnrollment.status}).`}
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleEnrollOrAction('registered')}
+                className="w-full px-4 py-2.5 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+              >
+                {user
+                  ? lang === 'uz'
+                    ? 'Tadbirga ro‘yxatdan o‘tish'
+                    : lang === 'ru'
+                      ? 'Зарегистрироваться'
+                      : 'Register for event'
+                  : lang === 'uz'
+                    ? 'Kirish va ro‘yxatdan o‘tish'
+                    : 'Sign in to register'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* VOLUNTEER */}
+        {mod.moduleType === 'volunteer' && (
+          <form onSubmit={(e) => void handleSubmitVolunteer(e)} className="space-y-3 pt-4 border-t border-line">
+            <p className="text-xs font-semibold text-navy">
+              {lang === 'uz'
+                ? 'Volontyorlik soat va hisoboti'
+                : lang === 'ru'
+                  ? 'Отчёт о волонтёрских часах'
+                  : 'Log volunteer hours & report'}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1 block">
+                <span className="text-[11px] text-ink-muted">
+                  {lang === 'uz' ? 'Soatlar' : lang === 'ru' ? 'Часы' : 'Hours'}
+                </span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={100}
+                  step={0.5}
+                  value={volHours}
+                  onChange={(e) => setVolHours(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-canvas border border-line-strong rounded-lg"
+                />
+              </label>
+              <label className="space-y-1 block">
+                <span className="text-[11px] text-ink-muted">
+                  {lang === 'uz' ? 'Sana' : lang === 'ru' ? 'Дата' : 'Date'}
+                </span>
+                <input
+                  type="date"
+                  value={volDate}
+                  onChange={(e) => setVolDate(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs bg-canvas border border-line-strong rounded-lg"
+                />
+              </label>
+            </div>
+            <label className="space-y-1 block">
+              <span className="text-[11px] text-ink-muted">
+                {lang === 'uz' ? 'Bajarilgan ish hisoboti' : lang === 'ru' ? 'Отчёт о работе' : 'Activity report'} *
+              </span>
+              <textarea
+                rows={3}
+                required
+                value={volReport}
+                onChange={(e) => setVolReport(e.target.value)}
+                maxLength={1000}
+                className="w-full px-3 py-2 text-xs bg-canvas border border-line-strong rounded-lg"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busy || !volReport.trim()}
+              className="w-full px-4 py-2 text-xs font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+            >
+              {user
+                ? lang === 'uz'
+                  ? 'Hisobot yuborish'
+                  : lang === 'ru'
+                    ? 'Отправить отчёт'
+                    : 'Submit report'
+                : lang === 'uz'
+                  ? 'Kirish va yuborish'
+                  : 'Sign in to submit'}
+            </button>
+          </form>
+        )}
+
+        {/* OPPORTUNITIES / RESEARCH / MEDIA BOOKMARK */}
+        {(mod.moduleType === 'opportunities' ||
+          mod.moduleType === 'research' ||
+          mod.moduleType === 'media') && (
+          <div className="pt-2">
+            {currentEnrollment ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleRemoveBookmark()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-forest bg-forest-soft border border-forest/30 rounded-lg"
+              >
+                <BookmarkCheck className="w-4 h-4" />
+                <span>
+                  {lang === 'uz'
+                    ? 'Saqlangan (olib tashlash)'
+                    : lang === 'ru'
+                      ? 'Сохранено (убрать)'
+                      : 'Saved (remove)'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleEnrollOrAction('saved')}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-navy bg-canvas border border-line-strong rounded-lg hover:bg-surface-muted"
+              >
+                <Bookmark className="w-4 h-4" />
+                <span>
+                  {lang === 'uz'
+                    ? 'Kabinetga saqlash'
+                    : lang === 'ru'
+                      ? 'Сохранить в кабинет'
+                      : 'Save to cabinet'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="max-w-[1200px] mx-auto px-6 py-12 space-y-14">
@@ -148,6 +833,7 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                 const summary =
                   lang === 'uz' ? item.summaryUz : lang === 'ru' ? item.summaryRu : item.summaryEn;
                 const isSelected = selectedModule?.id === item.id;
+                const enrolled = enrollments.some((e) => e.moduleId === item.id);
                 return (
                   <button
                     key={item.id}
@@ -170,6 +856,14 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{item.dateLabel}</span>
+                        {enrolled && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className={isSelected ? 'text-white font-medium' : 'text-navy font-medium'}>
+                              ✓
+                            </span>
+                          </>
+                        )}
                       </div>
                       <h2 className={`text-base font-semibold ${isSelected ? 'text-white' : 'text-ink'}`}>
                         {title}
@@ -189,7 +883,7 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                     >
                       <span>{item.region || 'Global'}</span>
                       <span className={`font-medium capitalize ${isSelected ? 'text-white' : 'text-navy'}`}>
-                        {item.status}
+                        {item.pointsReward ? `+${item.pointsReward} ball` : item.status}
                       </span>
                     </div>
                   </button>
@@ -246,6 +940,24 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                     </dt>
                     <dd className="text-ink mt-0.5">{selectedModule.region || 'Global'}</dd>
                   </div>
+                  {selectedModule.pointsReward ? (
+                    <div>
+                      <dt className="text-xs text-ink-muted">
+                        {lang === 'uz' ? 'Ball mukofoti' : lang === 'ru' ? 'Баллы' : 'Reward'}
+                      </dt>
+                      <dd className="font-mono font-semibold text-forest mt-0.5">
+                        +{selectedModule.pointsReward}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {selectedModule.capacity ? (
+                    <div>
+                      <dt className="text-xs text-ink-muted">
+                        {lang === 'uz' ? 'O‘rinlar' : lang === 'ru' ? 'Мест' : 'Capacity'}
+                      </dt>
+                      <dd className="font-mono text-ink mt-0.5">{selectedModule.capacity}</dd>
+                    </div>
+                  ) : null}
                   {selectedModule.organization && (
                     <div>
                       <dt className="text-xs text-ink-muted">
@@ -292,7 +1004,9 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                   </p>
                 )}
 
-                <div className="space-y-2.5">
+                {renderSelectedBody(selectedModule)}
+
+                <div className="space-y-2.5 pt-2">
                   {selectedModule.sourceUrl &&
                     /^https?:\/\//i.test(selectedModule.sourceUrl.trim()) && (
                       <a
@@ -312,26 +1026,18 @@ export function ModulesView({ lang, onNavigate }: ModulesViewProps) {
                       </a>
                     )}
 
-                  {onNavigate && (
+                  {selectedModule.moduleType === 'help' && onNavigate && (
                     <button
                       type="button"
-                      onClick={() =>
-                        onNavigate(selectedModule.moduleType === 'help' ? 'cabinet' : 'apply')
-                      }
+                      onClick={() => onNavigate('cabinet')}
                       className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover"
                     >
                       <span>
-                        {selectedModule.moduleType === 'help'
-                          ? lang === 'uz'
-                            ? 'Murojaat yuborish (My ICAN)'
-                            : lang === 'ru'
-                              ? 'Отправить обращение (My ICAN)'
-                              : 'Open support (My ICAN)'
-                          : lang === 'uz'
-                            ? 'Ishtirok etish'
-                            : lang === 'ru'
-                              ? 'Участвовать'
-                              : 'Join now'}
+                        {lang === 'uz'
+                          ? 'Murojaat yuborish (My ICAN)'
+                          : lang === 'ru'
+                            ? 'Отправить обращение (My ICAN)'
+                            : 'Open support (My ICAN)'}
                       </span>
                       <ArrowRight className="w-4 h-4" />
                     </button>

@@ -75,6 +75,10 @@ export interface UserProfile {
   dataConsent: boolean;
   guardianConsent?: boolean;
   guardianName?: string;
+  guardianPhone?: string;
+  guardianRelation?: string;
+  telegramId?: string;
+  telegramUsername?: string;
   avatarUrl?: string;
   membershipTier: MembershipTier;
   membershipTiers?: MembershipTier[];
@@ -105,6 +109,8 @@ export interface MembershipApplication {
   isMinor: boolean;
   guardianConsent?: boolean;
   guardianName?: string;
+  guardianPhone?: string;
+  guardianRelation?: string;
   countryCode: string;
   region: string;
   district: string;
@@ -204,6 +210,18 @@ export interface Team {
   status: 'active' | 'forming';
 }
 
+export interface AcademyLesson {
+  title: string;
+  summary: string;
+  durationMin: number;
+}
+
+export interface AcademyQuizQuestion {
+  question: string;
+  options: string[];
+  answerIndex: number;
+}
+
 export interface ModuleItem {
   id: string;
   moduleType: ModuleType;
@@ -213,6 +231,13 @@ export interface ModuleItem {
   summaryUz: string;
   summaryEn: string;
   summaryRu: string;
+  bodyUz?: string;
+  bodyEn?: string;
+  bodyRu?: string;
+  lessonsJson?: string;
+  quizJson?: string;
+  pointsReward?: number;
+  capacity?: number;
   category: string;
   dateLabel: string;
   region?: string;
@@ -222,6 +247,80 @@ export interface ModuleItem {
   funding?: string;
   sourceUrl?: string;
   status: 'open' | 'active' | 'completed';
+}
+
+export type EnrollmentStatus =
+  | 'enrolled'
+  | 'completed'
+  | 'applied'
+  | 'accepted'
+  | 'rejected'
+  | 'registered'
+  | 'attended'
+  | 'cancelled'
+  | 'saved';
+
+export interface ModuleEnrollment {
+  id: string;
+  moduleId: string;
+  moduleType: ModuleType;
+  moduleTitle: string;
+  userUid: string;
+  memberName: string;
+  memberEmail: string;
+  icanId?: string;
+  status: EnrollmentStatus;
+  motivation?: string;
+  completedLessons?: number[];
+  quizScore?: number;
+  certCode?: string;
+  reviewNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type VolunteerLogStatus = 'pending' | 'approved' | 'rejected';
+
+export interface VolunteerLog {
+  id: string;
+  userUid: string;
+  memberName: string;
+  icanId?: string;
+  moduleId?: string;
+  taskTitle: string;
+  hours: number;
+  activityDate: string;
+  report: string;
+  status: VolunteerLogStatus;
+  awardedPoints?: number;
+  reviewedBy?: string;
+  reviewNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TelegramLinkCode {
+  code: string;
+  userUid: string;
+  email: string;
+  displayName: string;
+  icanId?: string;
+  expiresAtMs: number;
+  used: boolean;
+  createdAt?: unknown;
+}
+
+export type GdprRequestStatus = 'pending' | 'completed' | 'cancelled';
+
+export interface GdprRequest {
+  id: string;
+  userUid: string;
+  userEmail: string;
+  requestType: 'deletion' | 'export';
+  reason?: string;
+  status: GdprRequestStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export type SupportCategory = 'membership' | 'technical' | 'program' | 'suggestion' | 'complaint';

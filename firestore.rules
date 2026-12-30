@@ -90,7 +90,8 @@ service cloud.firestore {
         'uid', 'email', 'preferredLang', 'firstName', 'lastName', 'middleName',
         'birthDate', 'isMinor', 'phone', 'countryCode', 'region', 'district',
         'institution', 'educationStage', 'specialty', 'interests', 'languages', 'joinGoal',
-        'dataConsent', 'guardianConsent', 'guardianName', 'avatarUrl',
+        'dataConsent', 'guardianConsent', 'guardianName', 'guardianPhone', 'guardianRelation',
+        'telegramId', 'telegramUsername', 'avatarUrl',
         'membershipTier', 'membershipTiers', 'icanId', 'pointsTotal', 'createdAt', 'updatedAt'
       ])
       && data.uid is string && isValidId(data.uid)
@@ -114,6 +115,10 @@ service cloud.firestore {
       && data.dataConsent is bool
       && (!('guardianConsent' in data) || data.guardianConsent is bool)
       && isOptString(data, 'guardianName', 120)
+      && isOptString(data, 'guardianPhone', 32)
+      && isOptString(data, 'guardianRelation', 64)
+      && isOptString(data, 'telegramId', 32)
+      && isOptString(data, 'telegramUsername', 64)
       && isOptString(data, 'avatarUrl', 400)
       && data.membershipTier is string && data.membershipTier.size() <= 64
       && (!('membershipTiers' in data) || isStringList(data.membershipTiers, 10))
@@ -149,7 +154,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'applicantUid', 'fullName', 'email', 'phone', 'birthDate',
-        'isMinor', 'guardianConsent', 'guardianName', 'countryCode',
+        'isMinor', 'guardianConsent', 'guardianName', 'guardianPhone', 'guardianRelation', 'countryCode',
         'region', 'district', 'institution', 'educationStage', 'specialty',
         'interests', 'languages', 'joinGoal', 'requestedTier',
         'status', 'approvedTier', 'assignedIcanId', 'reviewerUid',
@@ -163,6 +168,8 @@ service cloud.firestore {
       && data.isMinor is bool
       && (!('guardianConsent' in data) || data.guardianConsent is bool)
       && isOptString(data, 'guardianName', 120)
+      && isOptString(data, 'guardianPhone', 32)
+      && isOptString(data, 'guardianRelation', 64)
       && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4
       && data.region is string && data.region.size() >= 2 && data.region.size() <= 100
       && data.district is string && data.district.size() >= 2 && data.district.size() <= 100
@@ -298,7 +305,11 @@ service cloud.firestore {
 
     function isValidModuleItem(data) {
       return data.keys().hasAll(['moduleType', 'titleUz', 'titleEn', 'titleRu', 'summaryUz', 'summaryEn', 'summaryRu', 'category', 'dateLabel', 'status'])
-      && data.keys().hasOnly(['moduleType', 'titleUz', 'titleEn', 'titleRu', 'summaryUz', 'summaryEn', 'summaryRu', 'category', 'dateLabel', 'region', 'organization', 'country', 'requirements', 'funding', 'sourceUrl', 'status'])
+      && data.keys().hasOnly([
+        'moduleType', 'titleUz', 'titleEn', 'titleRu', 'summaryUz', 'summaryEn', 'summaryRu',
+        'bodyUz', 'bodyEn', 'bodyRu', 'lessonsJson', 'quizJson', 'pointsReward', 'capacity',
+        'category', 'dateLabel', 'region', 'organization', 'country', 'requirements', 'funding', 'sourceUrl', 'status'
+      ])
       && data.moduleType in ['academy', 'projects', 'volunteer', 'opportunities', 'research', 'events', 'media', 'help']
       && data.titleUz is string && data.titleUz.size() <= 180
       && data.titleEn is string && data.titleEn.size() <= 180
@@ -306,6 +317,13 @@ service cloud.firestore {
       && data.summaryUz is string && data.summaryUz.size() <= 500
       && data.summaryEn is string && data.summaryEn.size() <= 500
       && data.summaryRu is string && data.summaryRu.size() <= 500
+      && isOptString(data, 'bodyUz', 2500)
+      && isOptString(data, 'bodyEn', 2500)
+      && isOptString(data, 'bodyRu', 2500)
+      && isOptString(data, 'lessonsJson', 4000)
+      && isOptString(data, 'quizJson', 4000)
+      && (!('pointsReward' in data) || (data.pointsReward is number && data.pointsReward >= 0 && data.pointsReward <= 500))
+      && (!('capacity' in data) || (data.capacity is number && data.capacity >= 0 && data.capacity <= 10000))
       && data.category is string && data.category.size() <= 80
       && data.dateLabel is string && data.dateLabel.size() <= 64
       && isOptString(data, 'region', 100)
@@ -315,6 +333,84 @@ service cloud.firestore {
       && isOptString(data, 'funding', 120)
       && isOptString(data, 'sourceUrl', 300)
       && data.status in ['open', 'active', 'completed'];
+    }
+
+    function isValidModuleEnrollment(data) {
+      return data.keys().hasAll([
+        'moduleId', 'moduleType', 'moduleTitle', 'userUid',
+        'memberName', 'memberEmail', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'moduleId', 'moduleType', 'moduleTitle', 'userUid', 'memberName', 'memberEmail',
+        'icanId', 'status', 'motivation', 'completedLessons', 'quizScore', 'certCode', 'reviewNote',
+        'createdAt', 'updatedAt'
+      ])
+      && data.moduleId is string && isValidId(data.moduleId)
+      && data.moduleType in ['academy', 'projects', 'volunteer', 'opportunities', 'research', 'events', 'media', 'help']
+      && data.moduleTitle is string && data.moduleTitle.size() <= 180
+      && data.userUid is string && isValidId(data.userUid)
+      && data.memberName is string && data.memberName.size() <= 120
+      && data.memberEmail is string && data.memberEmail.size() <= 200
+      && isOptString(data, 'icanId', 32)
+      && data.status in ['enrolled', 'completed', 'applied', 'accepted', 'rejected', 'registered', 'attended', 'cancelled', 'saved']
+      && isOptString(data, 'motivation', 1000)
+      && (!('completedLessons' in data) || (data.completedLessons is list && data.completedLessons.size() <= 30))
+      && (!('quizScore' in data) || (data.quizScore is number && data.quizScore >= 0 && data.quizScore <= 100))
+      && isOptString(data, 'certCode', 40)
+      && isOptString(data, 'reviewNote', 400)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidVolunteerLog(data) {
+      return data.keys().hasAll([
+        'userUid', 'memberName', 'taskTitle', 'hours',
+        'activityDate', 'report', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userUid', 'memberName', 'icanId', 'moduleId', 'taskTitle', 'hours',
+        'activityDate', 'report', 'status', 'awardedPoints', 'reviewedBy', 'reviewNote',
+        'createdAt', 'updatedAt'
+      ])
+      && data.userUid is string && isValidId(data.userUid)
+      && data.memberName is string && data.memberName.size() <= 120
+      && isOptString(data, 'icanId', 32)
+      && isOptString(data, 'moduleId', 64)
+      && data.taskTitle is string && data.taskTitle.size() >= 2 && data.taskTitle.size() <= 160
+      && data.hours is number && data.hours > 0 && data.hours <= 100
+      && data.activityDate is string && data.activityDate.size() >= 4 && data.activityDate.size() <= 16
+      && data.report is string && data.report.size() >= 5 && data.report.size() <= 1200
+      && data.status in ['pending', 'approved', 'rejected']
+      && (!('awardedPoints' in data) || (data.awardedPoints is number && data.awardedPoints >= 0 && data.awardedPoints <= 1000))
+      && isOptString(data, 'reviewedBy', 128)
+      && isOptString(data, 'reviewNote', 400)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTelegramLinkCode(data) {
+      return data.keys().hasAll(['code', 'userUid', 'email', 'displayName', 'expiresAtMs', 'used', 'createdAt'])
+      && data.keys().hasOnly(['code', 'userUid', 'email', 'displayName', 'icanId', 'expiresAtMs', 'used', 'createdAt'])
+      && data.code is string && data.code.size() >= 6 && data.code.size() <= 12 && data.code.matches('^[A-Z0-9]+$')
+      && data.userUid is string && isValidId(data.userUid)
+      && data.email is string && data.email.size() <= 200
+      && data.displayName is string && data.displayName.size() <= 120
+      && isOptString(data, 'icanId', 32)
+      && data.expiresAtMs is number
+      && data.used is bool
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGdprRequest(data) {
+      return data.keys().hasAll(['userUid', 'userEmail', 'requestType', 'status', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['userUid', 'userEmail', 'requestType', 'reason', 'status', 'createdAt', 'updatedAt'])
+      && data.userUid is string && isValidId(data.userUid)
+      && data.userEmail is string && data.userEmail.size() <= 200
+      && data.requestType in ['deletion', 'export']
+      && isOptString(data, 'reason', 600)
+      && data.status in ['pending', 'completed', 'cancelled']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
     }
 
     function isValidSupportTicket(data) {
@@ -361,7 +457,7 @@ service cloud.firestore {
             'preferredLang', 'firstName', 'lastName', 'middleName',
             'birthDate', 'isMinor', 'phone', 'countryCode', 'region', 'district',
             'institution', 'educationStage', 'specialty', 'interests', 'languages',
-            'joinGoal', 'dataConsent', 'guardianConsent', 'guardianName',
+            'joinGoal', 'dataConsent', 'guardianConsent', 'guardianName', 'guardianPhone', 'guardianRelation',
             'avatarUrl', 'updatedAt'
           ]))
         );
@@ -400,7 +496,7 @@ service cloud.firestore {
             && existing().status in ['pending', 'revision']
             && incoming().status == 'pending'
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName', 'phone', 'birthDate', 'isMinor', 'guardianConsent', 'guardianName',
+              'fullName', 'phone', 'birthDate', 'isMinor', 'guardianConsent', 'guardianName', 'guardianPhone', 'guardianRelation',
               'countryCode', 'region', 'district', 'institution', 'educationStage', 'specialty',
               'interests', 'languages', 'joinGoal', 'requestedTier', 'status', 'updatedAt'
             ]))
@@ -509,6 +605,83 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(ticketId) && isSuperAdmin();
+    }
+
+    // Module Enrollments, Project Applications, Event Registrations & Academy Progress
+    match /moduleEnrollments/{enrollmentId} {
+      allow get: if isValidId(enrollmentId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(enrollmentId) && isEmailVerified() && isValidModuleEnrollment(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().status in ['enrolled', 'applied', 'registered', 'saved']
+        && !('certCode' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(enrollmentId) && isEmailVerified() && isValidModuleEnrollment(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().moduleId == existing().moduleId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().userUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['completedLessons', 'quizScore', 'status', 'motivation', 'updatedAt'])
+            && incoming().status in ['enrolled', 'completed', 'applied', 'registered', 'cancelled', 'saved'])
+        );
+      allow delete: if isValidId(enrollmentId) && (isSuperAdmin() || (isSignedIn() && existing().userUid == request.auth.uid && existing().status == 'saved'));
+    }
+
+    // Volunteer Network Hours & Reports
+    match /volunteerLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(logId) && isEmailVerified() && isValidVolunteerLog(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'pending'
+        && !('awardedPoints' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(logId) && isAdmin() && isValidVolunteerLog(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    // One-time Telegram Bot Link Codes (owner creates/reads own; Bot reads via firebase-admin)
+    match /telegramLinkCodes/{code} {
+      allow get: if isValidId(code) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(code) && isEmailVerified() && isValidTelegramLinkCode(incoming())
+        && incoming().code == code
+        && incoming().userUid == request.auth.uid
+        && incoming().used == false
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(code) && (isOwner(existing().userUid) || isSuperAdmin());
+    }
+
+    // GDPR Data Export & Deletion Requests
+    match /gdprRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(requestId) && isEmailVerified() && isValidGdprRequest(incoming())
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isSignedIn() && isValidGdprRequest(incoming())
+        && incoming().userUid == existing().userUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (existing().userUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(requestId) && isSuperAdmin();
     }
   }
 }

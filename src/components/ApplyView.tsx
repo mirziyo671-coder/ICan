@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, Minus, ShieldAlert } from '
 import { ROLE_DEFINITIONS, SCOPE_LABELS } from '../data/roleDefinitions.ts';
 import { COPY, EDU_LABELS, INTEREST_LABELS, ROLE_LABELS, TIER_LABELS } from '../i18n/translations.ts';
 import { submitMembershipApplication } from '../lib/icanService.ts';
+import { checkRateLimit, markRateLimit } from '../lib/rateLimit.ts';
 import {
   calculateIsMinor,
   COUNTRIES,
@@ -48,6 +49,8 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
   const [birthDate, setBirthDate] = useState('');
   const [phone, setPhone] = useState('+998 ');
   const [guardianName, setGuardianName] = useState('');
+  const [guardianPhone, setGuardianPhone] = useState('+998 ');
+  const [guardianRelation, setGuardianRelation] = useState('Ota-ona');
   const [guardianConsent, setGuardianConsent] = useState(false);
 
   const [countryCode, setCountryCode] = useState('UZ');
@@ -91,13 +94,13 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
         );
         return false;
       }
-      if (isMinor && (!guardianConsent || guardianName.trim().length < 3)) {
+      if (isMinor && (!guardianConsent || guardianName.trim().length < 3 || guardianPhone.trim().length < 7)) {
         setErrorMsg(
           lang === 'uz'
-            ? 'Voyaga yetmaganlar uchun ota-ona/vasiy ismi va roziligi majburiy.'
+            ? 'Voyaga yetmaganlar uchun ota-ona/vasiy ismi, telefon raqami va roziligi majburiy.'
             : lang === 'ru'
-              ? 'Для несовершеннолетних обязательны ФИО и согласие родителя/опекуна.'
-              : 'Guardian full name and consent are required for applicants under 18.',
+              ? 'Для несовершеннолетних обязательны ФИО, телефон и согласие родителя/опекуна.'
+              : 'Guardian name, phone number, and consent are required for applicants under 18.',
         );
         return false;
       }
@@ -141,6 +144,15 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
 
   async function handleSubmit() {
     if (!user || !validateCurrentStep()) return;
+    const rl = checkRateLimit('apply_submit', 30_000);
+    if (!rl.allowed) {
+      setErrorMsg(
+        lang === 'uz'
+          ? `Iltimos, qayta yuborishdan oldin ${rl.waitSeconds} soniya kuting.`
+          : `Please wait ${rl.waitSeconds}s before submitting again.`,
+      );
+      return;
+    }
     setSubmitting(true);
     setErrorMsg('');
     try {
@@ -153,6 +165,8 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
         birthDate,
         guardianConsent,
         guardianName,
+        guardianPhone,
+        guardianRelation,
         countryCode,
         region,
         district,
@@ -165,6 +179,7 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
         requestedTier,
         preferredLang: lang,
       });
+      markRateLimit('apply_submit');
       setSubmitted(true);
     } catch (err) {
       console.error(err);
@@ -330,15 +345,53 @@ export function ApplyView({ lang, user, initialTier, onSignIn, onNavigate }: App
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{t.apply.minorWarning}</span>
                 </div>
-                <label className="space-y-1.5 block">
-                  <span className="text-xs font-medium text-ink">{t.apply.guardianName} *</span>
-                  <input
-                    type="text"
-                    value={guardianName}
-                    onChange={(e) => setGuardianName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-white border border-line-strong rounded-lg focus:outline-none focus:border-navy"
-                  />
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1.5 block sm:col-span-2">
+                    <span className="text-xs font-medium text-ink">{t.apply.guardianName} *</span>
+                    <input
+                      type="text"
+                      value={guardianName}
+                      onChange={(e) => setGuardianName(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-line-strong rounded-lg focus:outline-none focus:border-navy"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink">
+                      {lang === 'uz'
+                        ? 'Vasiy telefon raqami *'
+                        : lang === 'ru'
+                          ? 'Телефон опекуна *'
+                          : 'Guardian phone *'}
+                    </span>
+                    <input
+                      type="tel"
+                      value={guardianPhone}
+                      onChange={(e) => setGuardianPhone(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-white border border-line-strong rounded-lg focus:outline-none focus:border-navy"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink">
+                      {lang === 'uz'
+                        ? 'Qarindoshlik turi'
+                        : lang === 'ru'
+                          ? 'Кем приходится'
+                          : 'Relationship'}
+                    </span>
+                    <select
+                      value={guardianRelation}
+                      onChange={(e) => setGuardianRelation(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white border border-line-strong rounded-lg focus:outline-none focus:border-navy"
+                    >
+                      <option value="Ota-ona">
+                        {lang === 'uz' ? 'Ota / Ona' : lang === 'ru' ? 'Родитель' : 'Parent'}
+                      </option>
+                      <option value="Vasiy">
+                        {lang === 'uz' ? 'Qonuniy vasiy' : lang === 'ru' ? 'Опекун' : 'Legal guardian'}
+                      </option>
+                    </select>
+                  </label>
+                </div>
                 <label className="flex items-start gap-2.5 text-xs text-ink cursor-pointer">
                   <input
                     type="checkbox"

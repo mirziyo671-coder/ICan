@@ -3,40 +3,57 @@ import type { User } from 'firebase/auth';
 import {
   Award,
   Bell,
+  BookOpen,
+  Copy,
   CreditCard,
+  Download,
   LayoutDashboard,
   LifeBuoy,
   Printer,
+  Send,
   Settings,
   Shield,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
-import { COPY, ROLE_LABELS, STATUS_LABELS, TIER_LABELS } from '../i18n/translations.ts';
+import { COPY, MODULE_LABELS, ROLE_LABELS, STATUS_LABELS, TIER_LABELS } from '../i18n/translations.ts';
 import {
+  createTelegramLinkCode,
   fetchMyApplications,
   fetchMyCertificates,
+  fetchMyEnrollments,
+  fetchMyGdprRequests,
   fetchMyIdCard,
   fetchMyNotifications,
   fetchMyPoints,
   fetchMySupportTickets,
+  fetchMyVolunteerLogs,
   isAdminRoleCode,
   markNotificationRead,
+  removeSavedBookmark,
+  submitGdprRequest,
   submitSupportTicket,
+  submitVolunteerLog,
   updateOwnProfile,
 } from '../lib/icanService.ts';
+import { checkRateLimit, markRateLimit } from '../lib/rateLimit.ts';
 import type {
   Certificate,
+  GdprRequest,
   IdCard,
   Lang,
   MembershipApplication,
   MembershipTier,
+  ModuleEnrollment,
   NotificationItem,
   PageView,
   PointsEntry,
   SupportCategory,
   SupportTicket,
+  TelegramLinkCode,
   UserProfile,
   UserRole,
+  VolunteerLog,
 } from '../types/ican.ts';
 import { DigitalIdCard } from './DigitalIdCard.tsx';
 import { RolesExplorer } from './RolesExplorer.tsx';
@@ -55,6 +72,7 @@ interface CabinetViewProps {
 
 type CabTab =
   | 'overview'
+  | 'programs'
   | 'idcard'
   | 'certificates'
   | 'points'
@@ -83,6 +101,27 @@ export function CabinetView({
   const [points, setPoints] = useState<PointsEntry[]>([]);
   const [notifs, setNotifs] = useState<NotificationItem[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [enrollments, setEnrollments] = useState<ModuleEnrollment[]>([]);
+  const [volunteerLogs, setVolunteerLogs] = useState<VolunteerLog[]>([]);
+  const [gdprRequests, setGdprRequests] = useState<GdprRequest[]>([]);
+
+  // Quick volunteer log
+  const [volTask, setVolTask] = useState('');
+  const [volHours, setVolHours] = useState('2');
+  const [volDate, setVolDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [volReport, setVolReport] = useState('');
+  const [volBusy, setVolBusy] = useState(false);
+  const [volNotice, setVolNotice] = useState('');
+
+  // Telegram linking
+  const [tgCode, setTgCode] = useState<TelegramLinkCode | null>(null);
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgNotice, setTgNotice] = useState('');
+
+  // GDPR
+  const [gdprReason, setGdprReason] = useState('');
+  const [gdprBusy, setGdprBusy] = useState(false);
+  const [gdprNotice, setGdprNotice] = useState('');
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -102,21 +141,36 @@ export function CabinetView({
   async function loadCabinet(uid: string) {
     setLoading(true);
     try {
-      const [appsData, cardData, certsData, pointsData, notifsData, ticketsData] =
-        await Promise.all([
-          fetchMyApplications(uid),
-          fetchMyIdCard(uid),
-          fetchMyCertificates(uid),
-          fetchMyPoints(uid),
-          fetchMyNotifications(uid),
-          fetchMySupportTickets(uid),
-        ]);
+      const [
+        appsData,
+        cardData,
+        certsData,
+        pointsData,
+        notifsData,
+        ticketsData,
+        enrData,
+        volData,
+        gdprData,
+      ] = await Promise.all([
+        fetchMyApplications(uid),
+        fetchMyIdCard(uid),
+        fetchMyCertificates(uid),
+        fetchMyPoints(uid),
+        fetchMyNotifications(uid),
+        fetchMySupportTickets(uid),
+        fetchMyEnrollments(uid),
+        fetchMyVolunteerLogs(uid),
+        fetchMyGdprRequests(uid),
+      ]);
       setApplications(appsData);
       setIdCard(cardData);
       setCerts(certsData);
       setPoints(pointsData);
       setNotifs(notifsData);
       setTickets(ticketsData);
+      setEnrollments(enrData);
+      setVolunteerLogs(volData);
+      setGdprRequests(gdprData);
     } finally {
       setLoading(false);
     }
@@ -209,10 +263,126 @@ export function CabinetView({
     }
   }
 
+  async function handleQuickVolunteer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user || !volTask.trim() || !volReport.trim()) return;
+    const rl = checkRateLimit('cabinet_vol_log', 20_000);
+    if (!rl.allowed) {
+      setVolNotice(
+        lang === 'uz' ? `${rl.waitSeconds} soniya kuting.` : `Please wait ${rl.waitSeconds}s.`,
+      );
+      return;
+    }
+    setVolBusy(true);
+    setVolNotice('');
+    try {
+      await submitVolunteerLog({
+        user,
+        profile,
+        taskTitle: volTask,
+        hours: Number(volHours) || 1,
+        activityDate: volDate,
+        report: volReport,
+      });
+      markRateLimit('cabinet_vol_log');
+      setVolTask('');
+      setVolReport('');
+      setVolunteerLogs(await fetchMyVolunteerLogs(user.uid));
+      setVolNotice(
+        lang === 'uz'
+          ? 'Hisobot yuborildi. Tasdiqlangach ball qo‘shiladi.'
+          : lang === 'ru'
+            ? 'Отчёт отправлен.'
+            : 'Report submitted for review.',
+      );
+      setTimeout(() => setVolNotice(''), 4000);
+    } finally {
+      setVolBusy(false);
+    }
+  }
+
+  async function handleGenerateTgCode() {
+    if (!user) return;
+    const rl = checkRateLimit('tg_link_code', 15_000);
+    if (!rl.allowed) {
+      setTgNotice(
+        lang === 'uz' ? `${rl.waitSeconds} soniya kuting.` : `Please wait ${rl.waitSeconds}s.`,
+      );
+      return;
+    }
+    setTgBusy(true);
+    setTgNotice('');
+    try {
+      const codeObj = await createTelegramLinkCode({ user, profile });
+      markRateLimit('tg_link_code');
+      setTgCode(codeObj);
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  function handleExportDataJson() {
+    if (!user) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      account: { uid: user.uid, email: user.email },
+      profile,
+      applications,
+      idCard,
+      certificates: certs,
+      pointsLedger: points,
+      moduleEnrollments: enrollments,
+      volunteerLogs,
+      supportTickets: tickets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ican-data-${user.uid.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleSubmitDeletionRequest(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    const rl = checkRateLimit('gdpr_delete_req', 60_000);
+    if (!rl.allowed) {
+      setGdprNotice(
+        lang === 'uz' ? `${rl.waitSeconds} soniya kuting.` : `Please wait ${rl.waitSeconds}s.`,
+      );
+      return;
+    }
+    setGdprBusy(true);
+    setGdprNotice('');
+    try {
+      await submitGdprRequest({ user, requestType: 'deletion', reason: gdprReason });
+      markRateLimit('gdpr_delete_req');
+      setGdprReason('');
+      setGdprRequests(await fetchMyGdprRequests(user.uid));
+      setGdprNotice(
+        lang === 'uz'
+          ? 'Hisobni o‘chirish so‘rovi qabul qilindi. Ma’muriyat tez orada ko‘rib chiqadi.'
+          : lang === 'ru'
+            ? 'Запрос на удаление принят.'
+            : 'Deletion request submitted for review.',
+      );
+    } finally {
+      setGdprBusy(false);
+    }
+  }
+
   const unreadCount = notifs.filter((n) => !n.isRead).length;
+  const botUsername = (import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined) || '';
 
   const navItems: { id: CabTab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: t.cabinet.tabs.overview, icon: LayoutDashboard },
+    {
+      id: 'programs',
+      label: lang === 'uz' ? 'Dasturlarim' : lang === 'ru' ? 'Мои программы' : 'My programs',
+      icon: BookOpen,
+    },
     { id: 'idcard', label: t.cabinet.tabs.idcard, icon: CreditCard },
     { id: 'certificates', label: t.cabinet.tabs.certificates, icon: Award },
     { id: 'points', label: t.cabinet.tabs.points, icon: TrendingUp },
@@ -415,6 +585,224 @@ export function CabinetView({
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'programs' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-semibold text-navy">
+                    {lang === 'uz'
+                      ? 'Mening dasturlarim va volontyorlik'
+                      : lang === 'ru'
+                        ? 'Мои программы и волонтёрство'
+                        : 'My programs & volunteering'}
+                  </h1>
+                  <p className="text-sm text-ink-secondary mt-1">
+                    {lang === 'uz'
+                      ? 'Yozilgan kurslar, loyiha arizalari, tadbirlar, saqlangan grantlar va volontyorlik soatlari.'
+                      : lang === 'ru'
+                        ? 'Курсы, заявки в проекты, события, сохранённые гранты и волонтёрские часы.'
+                        : 'Enrolled courses, project applications, events, saved grants, and volunteer hours.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('modules')}
+                  className="px-4 py-2 text-xs font-medium text-white bg-forest rounded-lg hover:bg-forest-hover whitespace-nowrap shrink-0"
+                >
+                  {lang === 'uz' ? 'Modullarga o‘tish' : lang === 'ru' ? 'К модулям' : 'Browse modules'}
+                </button>
+              </div>
+
+              <div className="bg-surface border border-line rounded-xl p-6 space-y-4">
+                <h2 className="text-base font-semibold text-ink">
+                  {lang === 'uz'
+                    ? `Kurslar, loyihalar va saqlanganlar (${enrollments.length})`
+                    : lang === 'ru'
+                      ? `Курсы, проекты и сохранённые (${enrollments.length})`
+                      : `Enrollments & saved (${enrollments.length})`}
+                </h2>
+                {enrollments.length === 0 ? (
+                  <p className="text-sm text-ink-muted py-4">
+                    {lang === 'uz'
+                      ? 'Hozircha birorta dasturga yozilmagansiz.'
+                      : lang === 'ru'
+                        ? 'Вы ещё не записаны ни на одну программу.'
+                        : 'No enrollments or saved items yet.'}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-line">
+                    {enrollments.map((enr) => (
+                      <div key={enr.id} className="py-3.5 flex flex-wrap items-start justify-between gap-4">
+                        <div className="space-y-0.5 min-w-0">
+                          <p className="text-xs text-forest font-medium">
+                            {MODULE_LABELS[lang][enr.moduleType]}
+                          </p>
+                          <p className="text-sm font-semibold text-ink">{enr.moduleTitle}</p>
+                          {typeof enr.quizScore === 'number' && (
+                            <p className="text-xs font-mono text-navy">Test: {enr.quizScore}%</p>
+                          )}
+                          {enr.certCode && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('verify', enr.certCode)}
+                              className="text-xs font-mono text-forest hover:underline"
+                            >
+                              {enr.certCode}
+                            </button>
+                          )}
+                          {enr.reviewNote && (
+                            <p className="text-xs text-ink-secondary">{enr.reviewNote}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="text-xs font-semibold capitalize text-navy">
+                            {enr.status}
+                          </span>
+                          {enr.status === 'saved' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await removeSavedBookmark(enr.id);
+                                setEnrollments((prev) => prev.filter((item) => item.id !== enr.id));
+                              }}
+                              className="text-xs text-danger hover:underline"
+                            >
+                              {lang === 'uz' ? 'O‘chirish' : 'Remove'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr] gap-6 items-start">
+                <form
+                  onSubmit={(e) => void handleQuickVolunteer(e)}
+                  className="bg-surface border border-line rounded-xl p-6 space-y-4"
+                >
+                  <h2 className="text-base font-semibold text-ink">
+                    {lang === 'uz'
+                      ? 'Volontyorlik soatini qo‘shish'
+                      : lang === 'ru'
+                        ? 'Добавить волонтёрские часы'
+                        : 'Log volunteer hours'}
+                  </h2>
+                  <label className="space-y-1 block">
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {lang === 'uz' ? 'Tadbir / vazifa nomi' : lang === 'ru' ? 'Задача / акция' : 'Task / activity'} *
+                    </span>
+                    <input
+                      required
+                      value={volTask}
+                      onChange={(e) => setVolTask(e.target.value)}
+                      maxLength={140}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="space-y-1 block">
+                      <span className="text-xs font-medium text-ink-secondary">
+                        {lang === 'uz' ? 'Soatlar' : 'Hours'}
+                      </span>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={100}
+                        step={0.5}
+                        value={volHours}
+                        onChange={(e) => setVolHours(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm font-mono bg-canvas border border-line-strong rounded-lg"
+                      />
+                    </label>
+                    <label className="space-y-1 block">
+                      <span className="text-xs font-medium text-ink-secondary">
+                        {lang === 'uz' ? 'Sana' : 'Date'}
+                      </span>
+                      <input
+                        type="date"
+                        value={volDate}
+                        onChange={(e) => setVolDate(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                      />
+                    </label>
+                  </div>
+                  <label className="space-y-1 block">
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {lang === 'uz' ? 'Bajarilgan ish tavsifi' : 'Report'} *
+                    </span>
+                    <textarea
+                      rows={3}
+                      required
+                      value={volReport}
+                      onChange={(e) => setVolReport(e.target.value)}
+                      maxLength={1000}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="submit"
+                      disabled={volBusy || !volTask.trim() || !volReport.trim()}
+                      className="px-5 py-2 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+                    >
+                      {lang === 'uz' ? 'Hisobot yuborish' : lang === 'ru' ? 'Отправить' : 'Submit'}
+                    </button>
+                    {volNotice && <span className="text-xs font-medium text-forest">{volNotice}</span>}
+                  </div>
+                </form>
+
+                <div className="bg-surface border border-line rounded-xl divide-y divide-line">
+                  <div className="p-4 border-b border-line flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-ink">
+                      {lang === 'uz' ? 'Volontyorlik tarixi' : lang === 'ru' ? 'История волонтёрства' : 'Volunteer history'}
+                    </h2>
+                    <span className="font-mono text-xs text-forest font-semibold tabular-nums">
+                      {volunteerLogs
+                        .filter((v) => v.status === 'approved')
+                        .reduce((s, v) => s + v.hours, 0)}{' '}
+                      h
+                    </span>
+                  </div>
+                  {volunteerLogs.length === 0 ? (
+                    <p className="p-6 text-sm text-ink-muted">
+                      {lang === 'uz'
+                        ? 'Hozircha volontyorlik hisobotlari yo‘q.'
+                        : lang === 'ru'
+                          ? 'Отчётов пока нет.'
+                          : 'No volunteer logs yet.'}
+                    </p>
+                  ) : (
+                    volunteerLogs.map((vl) => (
+                      <div key={vl.id} className="p-4 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-sm font-semibold text-ink">{vl.taskTitle}</p>
+                          <span
+                            className={`text-xs font-semibold capitalize ${
+                              vl.status === 'approved'
+                                ? 'text-forest'
+                                : vl.status === 'rejected'
+                                  ? 'text-danger'
+                                  : 'text-amber'
+                            }`}
+                          >
+                            {vl.status}
+                          </span>
+                        </div>
+                        <p className="text-xs font-mono text-ink-muted">
+                          {vl.activityDate} · {vl.hours} h
+                          {vl.awardedPoints ? ` · +${vl.awardedPoints} ball` : ''}
+                        </p>
+                        <p className="text-xs text-ink-secondary">{vl.report}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -770,77 +1158,243 @@ export function CabinetView({
           )}
 
           {tab === 'profile' && (
-            <div className="bg-surface border border-line rounded-xl p-6 sm:p-8 space-y-5 max-w-2xl">
-              <h1 className="text-xl font-semibold text-navy">{t.cabinet.tabs.profile}</h1>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-6 max-w-2xl">
+              <div className="bg-surface border border-line rounded-xl p-6 sm:p-8 space-y-5">
+                <h1 className="text-xl font-semibold text-navy">{t.cabinet.tabs.profile}</h1>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink-secondary">{t.apply.firstName}</span>
+                    <input
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink-secondary">{t.apply.lastName}</span>
+                    <input
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink-secondary">{t.apply.phone}</span>
+                    <input
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-ink-secondary">{t.apply.institution}</span>
+                    <input
+                      value={institution}
+                      onChange={(e) => setInstitution(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <label className="space-y-1.5 block sm:col-span-2">
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {lang === 'uz'
+                        ? 'Mutaxassislik / yo‘nalish'
+                        : lang === 'ru'
+                          ? 'Специальность / направление'
+                          : 'Specialty / major'}
+                    </span>
+                    <input
+                      value={specialty}
+                      onChange={(e) => setSpecialty(e.target.value)}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                </div>
                 <label className="space-y-1.5 block">
-                  <span className="text-xs font-medium text-ink-secondary">{t.apply.firstName}</span>
-                  <input
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
+                  <span className="text-xs font-medium text-ink-secondary">{t.apply.joinGoal}</span>
+                  <textarea
+                    rows={3}
+                    value={joinGoal}
+                    onChange={(e) => setJoinGoal(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
                   />
                 </label>
-                <label className="space-y-1.5 block">
-                  <span className="text-xs font-medium text-ink-secondary">{t.apply.lastName}</span>
-                  <input
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
-                  />
-                </label>
-                <label className="space-y-1.5 block">
-                  <span className="text-xs font-medium text-ink-secondary">{t.apply.phone}</span>
-                  <input
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-canvas border border-line-strong rounded-lg"
-                  />
-                </label>
-                <label className="space-y-1.5 block">
-                  <span className="text-xs font-medium text-ink-secondary">{t.apply.institution}</span>
-                  <input
-                    value={institution}
-                    onChange={(e) => setInstitution(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
-                  />
-                </label>
-                <label className="space-y-1.5 block sm:col-span-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {lang === 'uz'
-                      ? 'Mutaxassislik / yo‘nalish'
-                      : lang === 'ru'
-                        ? 'Специальность / направление'
-                        : 'Specialty / major'}
-                  </span>
-                  <input
-                    value={specialty}
-                    onChange={(e) => setSpecialty(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
-                  />
-                </label>
-              </div>
-              <label className="space-y-1.5 block">
-                <span className="text-xs font-medium text-ink-secondary">{t.apply.joinGoal}</span>
-                <textarea
-                  rows={3}
-                  value={joinGoal}
-                  onChange={(e) => setJoinGoal(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
-                />
-              </label>
 
-              <div className="flex items-center gap-4 pt-2">
+                <div className="flex items-center gap-4 pt-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveProfile()}
+                    className="px-5 py-2 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50 transition-colors"
+                  >
+                    {saving ? t.cabinet.saving : t.cabinet.saveProfile}
+                  </button>
+                  {savedNotice && (
+                    <span className="text-xs font-medium text-forest">{t.cabinet.savedToast}</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Telegram Bot Linking */}
+              <div className="bg-surface border border-line rounded-xl p-6 sm:p-8 space-y-4">
+                <div className="flex items-start gap-3">
+                  <Send className="w-5 h-5 text-navy shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="text-base font-semibold text-navy">
+                      {lang === 'uz'
+                        ? 'Telegram bot bilan bog‘lash'
+                        : lang === 'ru'
+                          ? 'Привязка Telegram-бота'
+                          : 'Link Telegram Bot'}
+                    </h2>
+                    <p className="text-xs text-ink-secondary mt-0.5">
+                      {lang === 'uz'
+                        ? 'ID-karta, QR-kod, holat va bildirishnomalarni Telegram orqali tezkor oling.'
+                        : lang === 'ru'
+                          ? 'Получайте ID-карту, QR-код и уведомления прямо в Telegram.'
+                          : 'Receive your ID card, QR code, and notifications directly in Telegram.'}
+                    </p>
+                  </div>
+                </div>
+
+                {profile?.telegramId ? (
+                  <div className="p-3.5 rounded-lg bg-forest-soft border border-forest/25 text-xs text-forest">
+                    {lang === 'uz' ? 'Ulangan Telegram:' : 'Linked Telegram:'}{' '}
+                    <span className="font-mono font-semibold">
+                      {profile.telegramUsername ? `@${profile.telegramUsername}` : profile.telegramId}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      disabled={tgBusy}
+                      onClick={() => void handleGenerateTgCode()}
+                      className="px-4 py-2 text-xs font-medium text-white bg-navy rounded-lg hover:bg-navy-hover disabled:opacity-50"
+                    >
+                      {tgBusy
+                        ? '...'
+                        : lang === 'uz'
+                          ? 'Bir martalik ulash kodini olish'
+                          : lang === 'ru'
+                            ? 'Получить код привязки'
+                            : 'Generate one-time link code'}
+                    </button>
+
+                    {tgNotice && <p className="text-xs text-danger">{tgNotice}</p>}
+
+                    {tgCode && (
+                      <div className="p-4 rounded-lg bg-canvas border border-line-strong space-y-2">
+                        <p className="text-xs text-ink-secondary">
+                          {lang === 'uz'
+                            ? `Telegram botga${botUsername ? ` (@${botUsername})` : ''} quyidagi buyruqni yuboring (15 daqiqa amal qiladi):`
+                            : `Send this command to the ICAN bot${botUsername ? ` (@${botUsername})` : ''} (valid 15 min):`}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 bg-surface px-3 py-2 rounded border border-line">
+                          <code className="font-mono text-sm font-semibold text-navy">
+                            /link {tgCode.code}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(`/link ${tgCode.code}`);
+                              setTgNotice(lang === 'uz' ? 'Nusxalandi!' : 'Copied!');
+                              setTimeout(() => setTgNotice(''), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-forest hover:underline"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{lang === 'uz' ? 'Nusxa' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Privacy & GDPR */}
+              <div className="bg-surface border border-line rounded-xl p-6 sm:p-8 space-y-5">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-navy">
+                    {lang === 'uz'
+                      ? 'Shaxsiy ma’lumotlar va maxfiylik'
+                      : lang === 'ru'
+                        ? 'Конфиденциальность и данные'
+                        : 'Privacy & Data Rights'}
+                  </h2>
+                  <p className="text-xs text-ink-secondary">
+                    {lang === 'uz'
+                      ? 'O‘zingizga tegishli barcha ma’lumotlarni JSON ko‘rinishida yuklab olishingiz yoki hisobni o‘chirish so‘rovini yuborishingiz mumkin.'
+                      : lang === 'ru'
+                        ? 'Вы можете выгрузить все свои данные в JSON или отправить запрос на удаление аккаунта.'
+                        : 'Export your personal records as JSON or submit an account deletion request.'}
+                  </p>
+                </div>
+
                 <button
                   type="button"
-                  disabled={saving}
-                  onClick={() => void handleSaveProfile()}
-                  className="px-5 py-2 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50 transition-colors"
+                  onClick={handleExportDataJson}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-navy bg-canvas border border-line-strong rounded-lg hover:bg-surface-muted"
                 >
-                  {saving ? t.cabinet.saving : t.cabinet.saveProfile}
+                  <Download className="w-4 h-4" />
+                  <span>
+                    {lang === 'uz'
+                      ? 'Ma’lumotlarni eksport qilish (JSON)'
+                      : lang === 'ru'
+                        ? 'Экспортировать данные (JSON)'
+                        : 'Export my data (JSON)'}
+                  </span>
                 </button>
-                {savedNotice && (
-                  <span className="text-xs font-medium text-forest">{t.cabinet.savedToast}</span>
+
+                <form
+                  onSubmit={(e) => void handleSubmitDeletionRequest(e)}
+                  className="space-y-3 pt-4 border-t border-line"
+                >
+                  <label className="space-y-1 block">
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {lang === 'uz'
+                        ? 'Hisobni o‘chirish sababi (ixtiyoriy)'
+                        : lang === 'ru'
+                          ? 'Причина удаления (необязательно)'
+                          : 'Reason for deletion request (optional)'}
+                    </span>
+                    <input
+                      value={gdprReason}
+                      onChange={(e) => setGdprReason(e.target.value)}
+                      maxLength={400}
+                      className="w-full px-3.5 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="submit"
+                      disabled={gdprBusy}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-danger bg-danger-soft border border-danger/25 rounded-lg hover:bg-danger/10 disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'uz'
+                          ? 'Hisobni o‘chirish so‘rovini yuborish'
+                          : lang === 'ru'
+                            ? 'Запросить удаление аккаунта'
+                            : 'Request account deletion'}
+                      </span>
+                    </button>
+                    {gdprNotice && <span className="text-xs text-forest">{gdprNotice}</span>}
+                  </div>
+                </form>
+
+                {gdprRequests.length > 0 && (
+                  <div className="pt-3 border-t border-line space-y-1.5">
+                    {gdprRequests.map((req) => (
+                      <div key={req.id} className="flex items-center justify-between text-xs">
+                        <span className="text-ink-secondary capitalize">
+                          {req.requestType} — {req.reason || '—'}
+                        </span>
+                        <span className="font-mono font-semibold text-navy">{req.status}</span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

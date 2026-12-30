@@ -9,6 +9,7 @@ import {
   ExternalLink,
   History,
   KeyRound,
+  Layers,
   LayoutDashboard,
   LifeBuoy,
   Pencil,
@@ -41,9 +42,12 @@ import {
   issueCertificateAdmin,
   respondSupportTicketAdmin,
   reviewApplicationStatus,
+  reviewEnrollmentAdmin,
+  reviewVolunteerLogAdmin,
   saveModuleItemAdmin,
   saveTeamAdmin,
   updateCertificateStatusAdmin,
+  updateGdprRequestAdmin,
   updateIdCardStatus,
   updateIdCardTiersAdmin,
 } from '../lib/icanService.ts';
@@ -53,10 +57,14 @@ import {
   type AuditLog,
   type CardStatus,
   type Certificate,
+  type EnrollmentStatus,
+  type GdprRequest,
+  type GdprRequestStatus,
   type IdCard,
   type Lang,
   type MembershipApplication,
   type MembershipTier,
+  type ModuleEnrollment,
   type ModuleItem,
   type ModuleType,
   type PageView,
@@ -67,6 +75,7 @@ import {
   type Team,
   type UserProfile,
   type UserRole,
+  type VolunteerLog,
 } from '../types/ican.ts';
 
 interface AdminViewProps {
@@ -82,6 +91,7 @@ type AdminTab =
   | 'members'
   | 'certificates'
   | 'modules'
+  | 'programs'
   | 'teams'
   | 'points'
   | 'support'
@@ -198,10 +208,19 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [modules, setModules] = useState<ModuleItem[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [moduleEnrollments, setModuleEnrollments] = useState<ModuleEnrollment[]>([]);
+  const [volunteerLogs, setVolunteerLogs] = useState<VolunteerLog[]>([]);
+  const [gdprRequests, setGdprRequests] = useState<GdprRequest[]>([]);
 
   const [selectedApp, setSelectedApp] = useState<MembershipApplication | null>(null);
   const [selectedCard, setSelectedCard] = useState<IdCard | null>(null);
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
+  const [selectedEnrollment, setSelectedEnrollment] = useState<ModuleEnrollment | null>(null);
+  const [enrStatus, setEnrStatus] = useState<EnrollmentStatus>('completed');
+  const [enrNote, setEnrNote] = useState('');
+  const [enrIssueCert, setEnrIssueCert] = useState(true);
+  const [enrPoints, setEnrPoints] = useState(20);
+  const [volPointsMap, setVolPointsMap] = useState<Record<string, number>>({});
   const [replyText, setReplyText] = useState('');
   const [replyStatus, setReplyStatus] = useState<SupportStatus>('in_progress');
   const [approveTier, setApproveTier] = useState<MembershipTier>('official_member');
@@ -238,6 +257,11 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
     summaryUz: '',
     summaryEn: '',
     summaryRu: '',
+    bodyUz: '',
+    lessonsJson: '',
+    quizJson: '',
+    pointsReward: 0,
+    capacity: 0,
     category: 'Dastur',
     dateLabel: '2026',
     region: 'Online',
@@ -281,6 +305,9 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
       setTeams(data.teams);
       setModules(data.modules);
       setSupportTickets(data.supportTickets || []);
+      setModuleEnrollments(data.moduleEnrollments || []);
+      setVolunteerLogs(data.volunteerLogs || []);
+      setGdprRequests(data.gdprRequests || []);
       if (data.users.length && !certTargetUid) setCertTargetUid(data.users[0].uid);
       if (data.users.length && !pointsTargetUid) setPointsTargetUid(data.users[0].uid);
       if (data.users.length && !roleTargetUid) setRoleTargetUid(data.users[0].uid);
@@ -459,6 +486,9 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
 
   const pendingCount = applications.filter((a) => a.status === 'pending').length;
   const openTicketsCount = supportTickets.filter((tk) => tk.status === 'open').length;
+  const pendingVolCount = volunteerLogs.filter((v) => v.status === 'pending').length;
+  const pendingGdprCount = gdprRequests.filter((g) => g.status === 'pending').length;
+  const totalAwardedPoints = users.reduce((sum, u) => sum + (u.pointsTotal || 0), 0);
 
   // Regional stats bar data
   const regionCounts = teams.reduce<Record<string, number>>((acc, item) => {
@@ -478,6 +508,16 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
     { id: 'members', label: t.admin.tabs.members, icon: Users },
     { id: 'certificates', label: t.admin.tabs.certificates, icon: Award },
     { id: 'modules', label: t.admin.tabs.modules, icon: BookOpen },
+    {
+      id: 'programs',
+      label:
+        pendingVolCount + pendingGdprCount
+          ? `${lang === 'uz' ? 'Dastur & Volontyor' : 'Programs'} (${pendingVolCount + pendingGdprCount})`
+          : lang === 'uz'
+            ? 'Dastur & Volontyor'
+            : 'Programs',
+      icon: Layers,
+    },
     { id: 'teams', label: t.admin.tabs.teams, icon: Building2 },
     { id: 'points', label: t.admin.tabs.points, icon: TrendingUp },
     {
@@ -667,6 +707,11 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
         summaryUz: '',
         summaryEn: '',
         summaryRu: '',
+        bodyUz: '',
+        lessonsJson: '',
+        quizJson: '',
+        pointsReward: 0,
+        capacity: 0,
         category: 'Dastur',
         dateLabel: '2026',
         region: 'Online',
@@ -678,6 +723,46 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
         status: 'open',
       });
       showToast('Modul saqlandi');
+      await refresh();
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleReviewEnrollment() {
+    if (!user || !selectedEnrollment) return;
+    setActionBusy(true);
+    try {
+      const code = await reviewEnrollmentAdmin({
+        actor: user,
+        enrollment: selectedEnrollment,
+        status: enrStatus,
+        reviewNote: enrNote,
+        issueCert: enrIssueCert,
+        pointsReward: Number(enrPoints) || 0,
+      });
+      setSelectedEnrollment(null);
+      setEnrNote('');
+      showToast(code ? `Tasdiqlandi + ${code}` : `Holat yangilandi → ${enrStatus}`);
+      await refresh();
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleReviewVolunteer(log: VolunteerLog, status: 'approved' | 'rejected') {
+    if (!user) return;
+    const pts = volPointsMap[log.id] ?? Math.round(log.hours * 5);
+    setActionBusy(true);
+    try {
+      await reviewVolunteerLogAdmin({
+        actor: user,
+        log,
+        status,
+        awardedPoints: pts,
+        reviewNote: status === 'approved' ? `${log.hours} soat tasdiqlandi` : 'Rad etildi',
+      });
+      showToast(status === 'approved' ? `+${pts} ball berildi` : 'Rad etildi');
       await refresh();
     } finally {
       setActionBusy(false);
@@ -813,6 +898,10 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
                   { label: lang === 'uz' ? 'Kutilayotgan arizalar' : 'Pending', value: pendingCount },
                   { label: lang === 'uz' ? 'ID-kartalar' : 'ID Cards', value: idCards.length },
                   { label: lang === 'uz' ? 'Sertifikatlar' : 'Certificates', value: certificates.length },
+                  { label: lang === 'uz' ? 'Jami ballar' : 'Total points', value: totalAwardedPoints },
+                  { label: lang === 'uz' ? 'Dastur arizalari' : 'Enrollments', value: moduleEnrollments.length },
+                  { label: lang === 'uz' ? 'Kutilayotgan volontyor' : 'Pending volunteer', value: pendingVolCount },
+                  { label: lang === 'uz' ? 'Ochiq murojaatlar' : 'Open tickets', value: openTicketsCount },
                 ].map((stat) => (
                   <div key={stat.label} className="bg-surface border border-line rounded-xl p-5">
                     <p className="text-xs text-ink-muted">{stat.label}</p>
@@ -1049,9 +1138,16 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
                       )}
                       {selectedApp.isMinor && (
                         <div>
-                          <dt className="text-xs text-amber">Vasiy roziligi</dt>
-                          <dd className="text-ink mt-0.5">
-                            {selectedApp.guardianName || '—'} ({selectedApp.guardianConsent ? 'Tasdiqlangan' : 'Yo‘q'})
+                          <dt className="text-xs text-amber">Ota-ona / vasiy roziligi</dt>
+                          <dd className="text-ink mt-0.5 space-y-0.5">
+                            <p>
+                              {selectedApp.guardianName || '—'} ({selectedApp.guardianConsent ? 'Tasdiqlangan' : 'Yo‘q'})
+                            </p>
+                            {(selectedApp.guardianRelation || selectedApp.guardianPhone) && (
+                              <p className="text-xs text-ink-secondary font-mono">
+                                {selectedApp.guardianRelation || 'Vasiy'} · {selectedApp.guardianPhone || '—'}
+                              </p>
+                            )}
                           </dd>
                         </div>
                       )}
@@ -1485,6 +1581,47 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
                     placeholder="Hudud / Online"
                     className="px-3 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
                   />
+                  <input
+                    type="number"
+                    min={0}
+                    value={modForm.pointsReward || 0}
+                    onChange={(e) => setModForm({ ...modForm, pointsReward: Number(e.target.value) || 0 })}
+                    placeholder="Ball mukofoti"
+                    className="px-3 py-2 text-sm font-mono bg-canvas border border-line-strong rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={modForm.capacity || 0}
+                    onChange={(e) => setModForm({ ...modForm, capacity: Number(e.target.value) || 0 })}
+                    placeholder="O‘rinlar soni (0 = cheklanmagan)"
+                    className="px-3 py-2 text-sm font-mono bg-canvas border border-line-strong rounded-lg"
+                  />
+                  <textarea
+                    rows={3}
+                    value={modForm.bodyUz || ''}
+                    onChange={(e) => setModForm({ ...modForm, bodyUz: e.target.value })}
+                    placeholder="To‘liq matn / dastur tafsilotlari (UZ, ixtiyoriy)"
+                    className="px-3 py-2 text-sm bg-canvas border border-line-strong rounded-lg sm:col-span-3"
+                  />
+                  {modForm.moduleType === 'academy' && (
+                    <>
+                      <textarea
+                        rows={2}
+                        value={modForm.lessonsJson || ''}
+                        onChange={(e) => setModForm({ ...modForm, lessonsJson: e.target.value })}
+                        placeholder='Darslar JSON: [{"title":"1-dars","summary":"Kirish","durationMin":15}]'
+                        className="px-3 py-2 text-xs font-mono bg-canvas border border-line-strong rounded-lg sm:col-span-3"
+                      />
+                      <textarea
+                        rows={2}
+                        value={modForm.quizJson || ''}
+                        onChange={(e) => setModForm({ ...modForm, quizJson: e.target.value })}
+                        placeholder='Test JSON: [{"question":"Savol?","options":["A","B","C"],"answerIndex":0}]'
+                        className="px-3 py-2 text-xs font-mono bg-canvas border border-line-strong rounded-lg sm:col-span-3"
+                      />
+                    </>
+                  )}
                   {modForm.moduleType === 'opportunities' && (
                     <>
                       <input
@@ -1604,6 +1741,308 @@ export function AdminView({ lang, user, role, onNavigate }: AdminViewProps) {
                         </td>
                       </tr>
                     ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {tab === 'programs' && (
+            <div className="space-y-8">
+              <div>
+                <h1 className="text-2xl font-semibold text-navy">
+                  {lang === 'uz'
+                    ? 'Dasturlar, volontyorlik va maxfiylik so‘rovlari'
+                    : 'Programs, Volunteer Logs & Privacy Requests'}
+                </h1>
+                <p className="text-sm text-ink-secondary mt-1">
+                  {lang === 'uz'
+                    ? 'Akademiya/loyiha arizalarini tasdiqlang, bir bosishda sertifikat va ball bering.'
+                    : 'Review enrollments, issue certificates in one click, and approve volunteer hours.'}
+                </p>
+              </div>
+
+              {/* Enrollments */}
+              <div
+                className={`grid grid-cols-1 gap-5 items-start ${
+                  selectedEnrollment ? 'lg:grid-cols-[1.2fr_1fr]' : ''
+                }`}
+              >
+                <div className="bg-surface border border-line rounded-xl overflow-x-auto">
+                  <div className="px-4 py-3 border-b border-line bg-surface-muted/60 text-xs font-semibold text-navy">
+                    Dastur va Akademiya arizalari ({moduleEnrollments.length})
+                  </div>
+                  <table className="w-full text-sm text-left">
+                    <thead>
+                      <tr className="border-b border-line text-xs text-ink-muted">
+                        <th className="py-2.5 px-4 font-medium">A’zo</th>
+                        <th className="py-2.5 px-4 font-medium">Dastur</th>
+                        <th className="py-2.5 px-4 font-medium">Test</th>
+                        <th className="py-2.5 px-4 font-medium">Holat</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {moduleEnrollments.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-ink-muted text-sm">
+                            Hozircha arizalar yo‘q.
+                          </td>
+                        </tr>
+                      ) : (
+                        moduleEnrollments.map((enr) => (
+                          <tr
+                            key={enr.id}
+                            onClick={() => {
+                              setSelectedEnrollment(enr);
+                              setEnrStatus(enr.status);
+                              setEnrNote(enr.reviewNote || '');
+                              setEnrIssueCert(enr.moduleType === 'academy' && !enr.certCode);
+                              setEnrPoints(enr.moduleType === 'academy' ? 25 : 15);
+                            }}
+                            className={`cursor-pointer ${
+                              selectedEnrollment?.id === enr.id
+                                ? 'bg-forest-soft/60'
+                                : 'hover:bg-surface-muted/40'
+                            }`}
+                          >
+                            <td className="py-2.5 px-4">
+                              <p className="font-medium text-ink">{enr.memberName}</p>
+                              <p className="text-xs text-ink-muted font-mono">{enr.icanId || enr.memberEmail}</p>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <p className="text-ink">{enr.moduleTitle}</p>
+                              <p className="text-xs text-forest">{MODULE_LABELS[lang][enr.moduleType]}</p>
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-xs text-navy">
+                              {typeof enr.quizScore === 'number' ? `${enr.quizScore}%` : '—'}
+                            </td>
+                            <td className="py-2.5 px-4 text-xs font-semibold capitalize text-navy">
+                              {enr.status}
+                              {enr.certCode && (
+                                <span className="block font-mono text-forest">{enr.certCode}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {selectedEnrollment && (
+                  <div className="bg-surface border border-navy/30 rounded-xl p-6 space-y-4 lg:sticky lg:top-20">
+                    <div className="flex items-start justify-between border-b border-line pb-3">
+                      <div>
+                        <p className="text-xs text-forest">{MODULE_LABELS[lang][selectedEnrollment.moduleType]}</p>
+                        <h3 className="text-base font-semibold text-navy">{selectedEnrollment.moduleTitle}</h3>
+                        <p className="text-xs text-ink-muted mt-0.5">{selectedEnrollment.memberName}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedEnrollment(null)}
+                        className="text-xs text-ink-muted hover:text-ink"
+                      >
+                        Yopish
+                      </button>
+                    </div>
+                    {selectedEnrollment.motivation && (
+                      <p className="text-xs text-ink-secondary bg-canvas border border-line rounded-lg p-3 whitespace-pre-line">
+                        {selectedEnrollment.motivation}
+                      </p>
+                    )}
+                    <label className="block space-y-1">
+                      <span className="text-xs text-ink-muted">Holat</span>
+                      <select
+                        value={enrStatus}
+                        onChange={(e) => setEnrStatus(e.target.value as EnrollmentStatus)}
+                        className="w-full px-3 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                      >
+                        <option value="enrolled">enrolled</option>
+                        <option value="completed">completed</option>
+                        <option value="applied">applied</option>
+                        <option value="accepted">accepted</option>
+                        <option value="attended">attended</option>
+                        <option value="rejected">rejected</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-ink">
+                      <input
+                        type="checkbox"
+                        checked={enrIssueCert}
+                        onChange={(e) => setEnrIssueCert(e.target.checked)}
+                      />
+                      <span>Tasdiqlash bilan birga sertifikat berish (ICAN-CERT)</span>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs text-ink-muted">Qo‘shiladigan ball (0 = qo‘shilmaydi)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={enrPoints}
+                        onChange={(e) => setEnrPoints(Number(e.target.value) || 0)}
+                        className="w-full px-3 py-2 text-sm font-mono bg-canvas border border-line-strong rounded-lg"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs text-ink-muted">Izoh</span>
+                      <input
+                        value={enrNote}
+                        onChange={(e) => setEnrNote(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-canvas border border-line-strong rounded-lg"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => void handleReviewEnrollment()}
+                      className="w-full py-2 text-sm font-medium text-white bg-forest rounded-lg hover:bg-forest-hover disabled:opacity-50"
+                    >
+                      Saqlash va yuborish
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Volunteer Logs */}
+              <div className="bg-surface border border-line rounded-xl overflow-x-auto">
+                <div className="px-4 py-3 border-b border-line bg-surface-muted/60 text-xs font-semibold text-navy">
+                  Volontyorlik soat hisobotlari ({volunteerLogs.length})
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-line text-xs text-ink-muted">
+                      <th className="py-2.5 px-4 font-medium">Volontyor</th>
+                      <th className="py-2.5 px-4 font-medium">Vazifa va hisobot</th>
+                      <th className="py-2.5 px-4 font-medium">Soat</th>
+                      <th className="py-2.5 px-4 font-medium">Ball</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Holat / Amal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {volunteerLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-ink-muted text-sm">
+                          Hozircha volontyorlik hisobotlari yo‘q.
+                        </td>
+                      </tr>
+                    ) : (
+                      volunteerLogs.map((vl) => (
+                        <tr key={vl.id}>
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-ink">{vl.memberName}</p>
+                            <p className="text-xs font-mono text-ink-muted">{vl.activityDate}</p>
+                          </td>
+                          <td className="py-3 px-4 max-w-md">
+                            <p className="font-medium text-ink">{vl.taskTitle}</p>
+                            <p className="text-xs text-ink-secondary line-clamp-2">{vl.report}</p>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-navy">{vl.hours} h</td>
+                          <td className="py-3 px-4">
+                            {vl.status === 'pending' ? (
+                              <input
+                                type="number"
+                                min={0}
+                                max={500}
+                                value={volPointsMap[vl.id] ?? Math.round(vl.hours * 5)}
+                                onChange={(e) =>
+                                  setVolPointsMap((prev) => ({
+                                    ...prev,
+                                    [vl.id]: Number(e.target.value) || 0,
+                                  }))
+                                }
+                                className="w-16 px-2 py-1 text-xs font-mono bg-canvas border border-line-strong rounded"
+                              />
+                            ) : (
+                              <span className="font-mono text-xs text-forest">
+                                +{vl.awardedPoints || 0}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
+                            {vl.status === 'pending' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => void handleReviewVolunteer(vl, 'approved')}
+                                  className="px-2.5 py-1 text-xs font-medium text-white bg-forest rounded hover:bg-forest-hover"
+                                >
+                                  Tasdiqlash
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => void handleReviewVolunteer(vl, 'rejected')}
+                                  className="px-2.5 py-1 text-xs font-medium text-danger bg-danger-soft border border-danger/25 rounded"
+                                >
+                                  Rad
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-xs font-semibold capitalize text-navy">
+                                {vl.status}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* GDPR Requests */}
+              <div className="bg-surface border border-line rounded-xl overflow-x-auto">
+                <div className="px-4 py-3 border-b border-line bg-surface-muted/60 text-xs font-semibold text-navy">
+                  GDPR / Maxfiylik so‘rovlari ({gdprRequests.length})
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-line text-xs text-ink-muted">
+                      <th className="py-2.5 px-4 font-medium">Foydalanuvchi</th>
+                      <th className="py-2.5 px-4 font-medium">Tur</th>
+                      <th className="py-2.5 px-4 font-medium">Sabab</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Holat</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {gdprRequests.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-ink-muted text-sm">
+                          So‘rovlar yo‘q.
+                        </td>
+                      </tr>
+                    ) : (
+                      gdprRequests.map((req) => (
+                        <tr key={req.id}>
+                          <td className="py-2.5 px-4 font-mono text-xs text-ink">{req.userEmail}</td>
+                          <td className="py-2.5 px-4 text-xs capitalize">{req.requestType}</td>
+                          <td className="py-2.5 px-4 text-xs text-ink-secondary">{req.reason || '—'}</td>
+                          <td className="py-2.5 px-4 text-right">
+                            <select
+                              value={req.status}
+                              onChange={async (e) => {
+                                if (!user) return;
+                                await updateGdprRequestAdmin({
+                                  actor: user,
+                                  request: req,
+                                  status: e.target.value as GdprRequestStatus,
+                                });
+                                showToast(`${req.userEmail} → ${e.target.value}`);
+                                await refresh();
+                              }}
+                              className="text-xs px-2 py-1 border border-line-strong rounded bg-canvas"
+                            >
+                              <option value="pending">pending</option>
+                              <option value="processing">processing</option>
+                              <option value="completed">completed</option>
+                              <option value="rejected">rejected</option>
+                            </select>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

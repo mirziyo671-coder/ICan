@@ -194,7 +194,15 @@ function AppShell() {
           />
         )}
         {view === 'verify' && <VerifyView lang={lang} initialCode={verifyCode} />}
-        {view === 'modules' && <ModulesView lang={lang} onNavigate={handleNavigate} />}
+        {view === 'modules' && (
+          <ModulesView
+            lang={lang}
+            user={user}
+            profile={profile}
+            onSignIn={handleSignIn}
+            onNavigate={handleNavigate}
+          />
+        )}
         {view === 'apply' && (
           <ApplyView
             lang={lang}
